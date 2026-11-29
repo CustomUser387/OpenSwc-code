@@ -362,8 +362,14 @@ impl WorldChunk {
     }
 
     pub fn from_generated(chunk: Chunk) -> Self {
+        Self::from_generated_with_seed(chunk, 403)
+    }
+
+    pub fn from_generated_with_seed(chunk: Chunk, seed: i64) -> Self {
         let pop = PopChunk::from_generated(chunk);
-        Self::from_pop(&pop)
+        let mut out = Self::from_pop(&pop);
+        crate::structures::decorate_chunk(&mut out, seed);
+        out
     }
 
     pub fn from_pop(pop: &PopChunk) -> Self {
@@ -795,7 +801,7 @@ pub fn load_or_generate_chunk(
     if let Some(nbt) = region.read_chunk(cx, cz)? {
         return WorldChunk::from_nbt(&nbt);
     }
-    let chunk = WorldChunk::from_generated(generated_chunk(seed, cx, cz));
+    let chunk = WorldChunk::from_generated_with_seed(generated_chunk(seed, cx, cz), seed);
     region.write_chunk(cx, cz, &chunk.to_nbt())?;
     region.flush()?;
     Ok(chunk)
@@ -877,7 +883,7 @@ static METADATA: std::sync::OnceLock<std::sync::Mutex<WorldMetadata>> = std::syn
 
 pub fn world() -> &'static std::sync::Mutex<WorldChunk> {
     WORLD.get_or_init(|| {
-        std::sync::Mutex::new(WorldChunk::from_generated(generated_chunk(403, 0, 0)))
+        std::sync::Mutex::new(WorldChunk::from_generated_with_seed(generated_chunk(403, 0, 0), 403))
     })
 }
 
@@ -984,7 +990,7 @@ mod tests {
 
     #[test]
     fn region_writes_and_reads_generated_chunk() {
-        let chunk = WorldChunk::from_generated(generated_chunk(403, 0, 0));
+        let chunk = WorldChunk::from_generated_with_seed(generated_chunk(403, 0, 0), 403);
         let nbt = chunk.to_nbt();
         let nbt_bytes = write_nbt("", &nbt);
         assert_eq!(parse_nbt(&nbt_bytes).expect("chunk nbt"), nbt);

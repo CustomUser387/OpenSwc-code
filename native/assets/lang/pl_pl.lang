@@ -1,0 +1,15 @@
+# Clean-room Polish strings, seeded from UI literals observed in the binary.
+ui.settings=Ustawienia
+ui.settings.advanced=Ustawienia zaawansowane
+ui.video=Grafika
+ui.controls=Sterowanie
+ui.general=Informacje ogólne
+ui.add_server=Dodaj serwer
+ui.language=Język
+ui.system_language=Język systemu
+ui.cancel=Anuluj
+ui.edit_world=Edytuj świat
+ui.delete_world=Usuń świat
+ui.worlds=Światy
+ui.play=Graj
+ui.multiplayer=Gra wieloosobowa

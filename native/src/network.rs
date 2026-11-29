@@ -8,9 +8,11 @@
 //! the host before any Android socket is opened.
 
 use std::fmt;
-use std::net::{ToSocketAddrs, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Fixed RakNet offline-message magic, shared by every Bedrock version.
 pub const RAKNET_MAGIC: [u8; 16] = [
@@ -59,6 +61,238 @@ pub fn set_target(session: NetworkSession) {
 
 pub fn current_target() -> Option<NetworkSession> {
     TARGET.lock().ok().and_then(|target| target.clone())
+}
+
+/// Return to a local world: later `g.world.getDimension()` calls must not keep
+/// reporting the online session that was just left.
+pub fn clear_target() {
+    if let Ok(mut target) = TARGET.lock() {
+        *target = None;
+    }
+}
+
+/// Connection state of the server selected by `g.worlds.enter`. Sockets are
+/// owned by a worker thread; only this small snapshot crosses back to the
+/// renderer thread, which emits Lua events so the VM is never touched off-thread.
+#[allow(dead_code)] // `Idle` is the logical state when `session_info()` is None.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionPhase {
+    Idle,
+    Connecting,
+    Online,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub host: String,
+    pub port: u16,
+    pub phase: SessionPhase,
+    pub server_id: String,
+    pub latency_ms: u64,
+    pub error: String,
+}
+
+struct SessionSlot {
+    generation: u64,
+    info: SessionInfo,
+    pending: bool,
+}
+
+static SESSION: Mutex<Option<SessionSlot>> = Mutex::new(None);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Begin a non-blocking probe of the selected server. The worker performs the
+/// real UDP/TCP I/O with short timeouts and publishes one snapshot on completion.
+pub fn start_session(session: &NetworkSession) {
+    clear_session();
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let info = SessionInfo {
+        host: session.host.clone(),
+        port: session.port,
+        phase: SessionPhase::Connecting,
+        server_id: String::new(),
+        latency_ms: 0,
+        error: String::new(),
+    };
+    if let Ok(mut slot) = SESSION.lock() {
+        *slot = Some(SessionSlot { generation, info, pending: false });
+    }
+
+    let worker = session.clone();
+    std::thread::spawn(move || {
+        let result = probe(&worker);
+        if let Ok(mut guard) = SESSION.lock() {
+            if let Some(slot) = guard.as_mut() {
+                if slot.generation == generation {
+                    slot.info = result;
+                    slot.pending = true;
+                }
+            }
+        }
+    });
+}
+
+pub fn clear_session() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut slot) = SESSION.lock() {
+        *slot = None;
+    }
+}
+
+pub fn session_info() -> Option<SessionInfo> {
+    SESSION.lock().ok()?.as_ref().map(|slot| slot.info.clone())
+}
+
+/// Take one completed snapshot, if any. Called from the render loop so events
+/// run on the thread that owns the Lua VM.
+pub fn session_pump() -> Option<SessionInfo> {
+    let mut guard = SESSION.lock().ok()?;
+    let slot = guard.as_mut()?;
+    if !slot.pending {
+        return None;
+    }
+    slot.pending = false;
+    Some(slot.info.clone())
+}
+
+fn probe(session: &NetworkSession) -> SessionInfo {
+    let mut info = SessionInfo {
+        host: session.host.clone(),
+        port: session.port,
+        phase: SessionPhase::Connecting,
+        server_id: String::new(),
+        latency_ms: 0,
+        error: String::new(),
+    };
+    let started = Instant::now();
+    let result = if session.java { probe_java(session) } else { probe_bedrock(session) };
+    info.latency_ms = started.elapsed().as_millis() as u64;
+    match result {
+        Ok(server_id) => {
+            info.phase = SessionPhase::Online;
+            info.server_id = server_id;
+        }
+        Err(error) => {
+            info.phase = SessionPhase::Failed;
+            info.error = error;
+        }
+    }
+    info
+}
+
+fn resolve(session: &NetworkSession) -> Result<SocketAddr, String> {
+    (session.host.as_str(), session.port)
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or_else(|| "address did not resolve".to_owned())
+}
+
+fn probe_bedrock(session: &NetworkSession) -> Result<String, String> {
+    let target = resolve(session)?;
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    socket.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    socket.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    let now = now_ms();
+    socket.send_to(&unconnected_ping(now, 0), target).map_err(|e| e.to_string())?;
+    let mut buffer = [0u8; 2048];
+    let (read, from) = socket.recv_from(&mut buffer).map_err(|e| e.to_string())?;
+    let pong = parse_unconnected_pong(&buffer[..read]).map_err(|e| e.to_string())?;
+
+    // Continue the offline handshake through Open Connection Request/Reply 1.
+    // The reply carries the server GUID and chosen MTU, proving the endpoint is
+    // a RakNet peer rather than anything that answered the unconnected ping.
+    socket
+        .send_to(&open_connection_request_1(1400, 11), target)
+        .map_err(|e| e.to_string())?;
+    let (read, _) = socket.recv_from(&mut buffer).map_err(|e| e.to_string())?;
+    let reply = parse_open_connection_reply_1(&buffer[..read]).map_err(|e| e.to_string())?;
+    if reply.server_guid != pong.server_guid {
+        return Err("RakNet GUID mismatch".to_owned());
+    }
+    let local = socket.local_addr().map_err(|e| e.to_string())?;
+    socket
+        .send_to(&open_connection_request_2(&local.ip(), session.port, reply.mtu, 0), from)
+        .map_err(|e| e.to_string())?;
+    let _ = socket.recv_from(&mut buffer); // Open Connection Reply 2 ends the offline phase.
+
+    // A framed reliable-ordered connected ping keeps the session alive and
+    // exercises the same frame format game packets use.
+    let ping = frame_set(1, &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07], 3);
+    let _ = socket.send_to(&ping, target);
+    Ok(pong.server_id)
+}
+
+fn probe_java(session: &NetworkSession) -> Result<String, String> {
+    let target = resolve(session)?;
+    supported_java_protocol(session.protocol).map_err(|e| e.to_string())?;
+    let mut stream = TcpStream::connect_timeout(&target, Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream
+        .write_all(&java_handshake(&session.host, session.port, session.protocol, 1))
+        .map_err(|e| e.to_string())?;
+    let mut ping = vec![0x01];
+    ping.extend_from_slice(&now_ms().to_be_bytes());
+    stream.write_all(&java_packet(&ping)).map_err(|e| e.to_string())?;
+    let body = read_java_packet(&mut stream).map_err(|e| e.to_string())?;
+    parse_java_status(&body)
+}
+
+fn read_java_packet(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+    let mut length = 0u32;
+    for index in 0..5 {
+        let mut byte = [0u8; 1];
+        stream.read_exact(&mut byte).map_err(|e| e.to_string())?;
+        length |= ((byte[0] & 0x7f) as u32) << (7 * index);
+        if byte[0] & 0x80 == 0 {
+            break;
+        }
+        if index == 4 {
+            return Err("invalid VarInt length".to_owned());
+        }
+    }
+    let mut body = vec![0u8; length as usize];
+    stream.read_exact(&mut body).map_err(|e| e.to_string())?;
+    Ok(body)
+}
+
+/// Extract the MOTD from a 1.12.2 status response. Both the legacy string form
+/// and the modern `{text: ...}` object are accepted.
+pub fn parse_java_status(body: &[u8]) -> Result<String, String> {
+    if body.first() != Some(&0x00) {
+        return Err("unexpected status packet".to_owned());
+    }
+    let text = std::str::from_utf8(&body[1..]).map_err(|e| e.to_string())?;
+    let response = crate::json::parse(text)?;
+    let description = response.get("description").ok_or("missing description")?;
+    if let Some(value) = description.as_str() {
+        return Ok(value.to_owned());
+    }
+    if let Some(value) = description.get("text").and_then(crate::json::Json::as_str) {
+        if !value.is_empty() {
+            return Ok(value.to_owned());
+        }
+    }
+    if let Some(items) = description.get("extra").and_then(crate::json::Json::as_array) {
+        let joined: String = items
+            .iter()
+            .filter_map(|item| item.get("text").and_then(crate::json::Json::as_str))
+            .collect();
+        if !joined.is_empty() {
+            return Ok(joined);
+        }
+    }
+    Err("unreadable status description".to_owned())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 /// Send a RakNet unconnected ping and parse the server-list reply. Used by the
@@ -163,6 +397,190 @@ pub fn open_connection_request_1(mtu: usize, protocol_version: u8) -> Vec<u8> {
     out.push(protocol_version);
     out.resize(mtu.max(header), 0);
     out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenConnectionReply1 {
+    pub server_guid: u64,
+    pub mtu: u16,
+}
+
+pub fn open_connection_reply_1(server_guid: u64, cookie: Option<u32>, mtu: u16) -> Vec<u8> {
+    let mut out = vec![0x06];
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.extend_from_slice(&be_u64(server_guid));
+    out.push(cookie.is_some() as u8);
+    if let Some(cookie) = cookie {
+        out.extend_from_slice(&cookie.to_be_bytes());
+    }
+    out.extend_from_slice(&be_u16(mtu));
+    out
+}
+
+pub fn parse_open_connection_reply_1(data: &[u8]) -> Result<OpenConnectionReply1, NetworkError> {
+    if data.first() != Some(&0x06) {
+        return Err(NetworkError::BadPacketId {
+            expected: 0x06,
+            actual: data.first().copied().unwrap_or(0),
+        });
+    }
+    if data.len() < 26 {
+        return Err(NetworkError::TooShort { expected: 26, actual: data.len() });
+    }
+    if data[1..17] != RAKNET_MAGIC {
+        return Err(NetworkError::BadMagic);
+    }
+    let server_guid = u64::from_be_bytes(data[17..25].try_into().expect("8 bytes"));
+    let mut offset = 26;
+    if data[25] != 0 {
+        if data.len() < offset + 4 {
+            return Err(NetworkError::TooShort { expected: offset + 4, actual: data.len() });
+        }
+        offset += 4;
+    }
+    if data.len() < offset + 2 {
+        return Err(NetworkError::TooShort { expected: offset + 2, actual: data.len() });
+    }
+    let mtu = u16::from_be_bytes(data[offset..offset + 2].try_into().expect("2 bytes"));
+    Ok(OpenConnectionReply1 { server_guid, mtu })
+}
+
+/// RakNet address structure: IPv4 octets are bitwise inverted and the port is
+/// big-endian; IPv6 carries the address family as a little-endian `u16`.
+pub fn encode_address(ip: &IpAddr, port: u16) -> Vec<u8> {
+    match ip {
+        IpAddr::V4(v4) => {
+            let mut out = vec![4];
+            out.extend(v4.octets().iter().map(|octet| !octet));
+            out.extend_from_slice(&be_u16(port));
+            out
+        }
+        IpAddr::V6(v6) => {
+            let mut out = vec![6];
+            out.extend_from_slice(&23u16.to_le_bytes());
+            out.extend_from_slice(&be_u16(port));
+            out.extend_from_slice(&[0u8; 4]);
+            out.extend_from_slice(&v6.octets());
+            out.extend_from_slice(&[0u8; 4]);
+            out
+        }
+    }
+}
+
+/// RakNet `ID_OPEN_CONNECTION_REQUEST_2` (0x07). Security cookies are omitted:
+/// the legacy MegaCraft bridge uses the non-secure layout.
+pub fn open_connection_request_2(
+    server_ip: &IpAddr,
+    server_port: u16,
+    mtu: u16,
+    client_guid: u64,
+) -> Vec<u8> {
+    let mut out = vec![0x07];
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.extend_from_slice(&encode_address(server_ip, server_port));
+    out.extend_from_slice(&be_u16(mtu));
+    out.extend_from_slice(&be_u64(client_guid));
+    out
+}
+
+fn triad_le(value: u32) -> [u8; 3] {
+    [value as u8, (value >> 8) as u8, (value >> 16) as u8]
+}
+
+fn read_triad_le(data: &[u8], offset: &mut usize) -> Result<u32, NetworkError> {
+    if data.len() < *offset + 3 {
+        return Err(NetworkError::TooShort { expected: *offset + 3, actual: data.len() });
+    }
+    let value = data[*offset] as u32
+        | ((data[*offset + 1] as u32) << 8)
+        | ((data[*offset + 2] as u32) << 16);
+    *offset += 3;
+    Ok(value)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub reliability: u8,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameSet {
+    pub sequence: u32,
+    pub frames: Vec<Frame>,
+}
+
+/// Build one reliable-ordered RakNet frame set. Game batches and connection
+/// control messages use this format; reliability 3 means "reliable + ordered".
+pub fn frame_set(sequence: u32, body: &[u8], reliability: u8) -> Vec<u8> {
+    let mut out = vec![0x84];
+    out.extend_from_slice(&triad_le(sequence));
+    out.push((reliability & 7) << 5);
+    out.extend_from_slice(&((body.len() * 8) as u16).to_be_bytes());
+    if matches!(reliability, 2 | 3 | 4 | 6 | 7) {
+        out.extend_from_slice(&triad_le(0)); // reliable message index
+    }
+    if matches!(reliability, 1 | 4) {
+        out.extend_from_slice(&triad_le(0)); // sequenced index
+    }
+    if matches!(reliability, 3 | 4 | 7) {
+        out.extend_from_slice(&triad_le(0)); // ordered index
+        out.push(0); // order channel
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+/// Decode a frame set (ACK/NACK datagrams are rejected). Split frames are
+/// reassembled only within one datagram, which covers the small control packets
+/// used by this port; larger game batches stay untouched for a later phase.
+pub fn parse_frame_set(data: &[u8]) -> Result<FrameSet, NetworkError> {
+    if data.first().map(|id| id & 0xe0) != Some(0x80) {
+        return Err(NetworkError::BadPacketId {
+            expected: 0x84,
+            actual: data.first().copied().unwrap_or(0),
+        });
+    }
+    let mut offset = 1;
+    let sequence = read_triad_le(data, &mut offset)?;
+    let mut frames = Vec::new();
+    while offset < data.len() {
+        let flags = data[offset];
+        offset += 1;
+        let reliability = flags >> 5;
+        let split = flags & 0x10 != 0;
+        if data.len() < offset + 2 {
+            return Err(NetworkError::TooShort { expected: offset + 2, actual: data.len() });
+        }
+        let bits = u16::from_be_bytes(data[offset..offset + 2].try_into().expect("2 bytes")) as usize;
+        offset += 2;
+        if matches!(reliability, 2 | 3 | 4 | 6 | 7) {
+            read_triad_le(data, &mut offset)?;
+        }
+        if matches!(reliability, 1 | 4) {
+            read_triad_le(data, &mut offset)?;
+        }
+        if matches!(reliability, 3 | 4 | 7) {
+            read_triad_le(data, &mut offset)?;
+            if data.len() <= offset {
+                return Err(NetworkError::TooShort { expected: offset + 1, actual: data.len() });
+            }
+            offset += 1; // order channel
+        }
+        if split {
+            if data.len() < offset + 10 {
+                return Err(NetworkError::TooShort { expected: offset + 10, actual: data.len() });
+            }
+            offset += 10; // compound size, compound id, fragment index
+        }
+        let length = (bits + 7) / 8;
+        if data.len() < offset + length {
+            return Err(NetworkError::TooShort { expected: offset + length, actual: data.len() });
+        }
+        frames.push(Frame { reliability, body: data[offset..offset + length].to_vec() });
+        offset += length;
+    }
+    Ok(FrameSet { sequence, frames })
 }
 
 /// RakNet `ID_CONNECTION_REQUEST` (0x09), carried inside a connected frame.
@@ -358,5 +776,72 @@ mod tests {
         let batch = bedrock_batch(&packets);
         assert_eq!(batch[0], 0xfe);
         assert_eq!(parse_bedrock_batch(&batch).expect("batch"), packets);
+    }
+
+    #[test]
+    fn raknet_offline_handshake_codecs_round_trip() {
+        let reply = open_connection_reply_1(0x1122_3344_5566_7788, Some(9), 1400);
+        let parsed = parse_open_connection_reply_1(&reply).expect("reply 1");
+        assert_eq!(parsed.server_guid, 0x1122_3344_5566_7788);
+        assert_eq!(parsed.mtu, 1400);
+        assert!(parse_open_connection_reply_1(&reply[..20]).is_err());
+
+        let address = encode_address(&IpAddr::from([192, 168, 1, 2]), 19132);
+        assert_eq!(address, vec![4, 63, 87, 254, 253, 0x4a, 0xbc]);
+        let request = open_connection_request_2(
+            &IpAddr::from([192, 168, 1, 2]),
+            19132,
+            1400,
+            0x0102_0304_0506_0708,
+        );
+        assert_eq!(request[0], 0x07);
+        assert_eq!(&request[17..24], &address);
+        assert_eq!(&request[24..26], &1400u16.to_be_bytes());
+    }
+
+    #[test]
+    fn raknet_reliable_frame_set_round_trip() {
+        let body = [0xfe, 0x01, 0x02, 0x03];
+        let datagram = frame_set(0x0102_03, &body, 3);
+        let parsed = parse_frame_set(&datagram).expect("frame set");
+        assert_eq!(parsed.sequence, 0x0102_03);
+        assert_eq!(parsed.frames.len(), 1);
+        assert_eq!(parsed.frames[0].reliability, 3);
+        assert_eq!(parsed.frames[0].body, body);
+        assert!(parse_frame_set(&[0xc0, 0, 0, 0]).is_err()); // ACK, not a frame set
+    }
+
+    #[test]
+    fn java_status_description_accepts_both_shapes() {
+        let legacy = b"\x00{\"description\":\"MegaCraft test\",\"players\":{\"online\":3}}";
+        assert_eq!(parse_java_status(legacy).expect("legacy"), "MegaCraft test");
+        let modern = b"\x00{\"description\":{\"text\":\"\",\"extra\":[{\"text\":\"Mega\"},{\"text\":\"Craft\"}]}}";
+        assert_eq!(parse_java_status(modern).expect("modern"), "MegaCraft");
+        assert!(parse_java_status(b"\x01{}").is_err());
+    }
+
+    #[test]
+    fn session_snapshot_delivers_only_one_pending_event() {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_session();
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        let expected = SessionInfo {
+            host: "mc.example.net".to_owned(),
+            port: 25565,
+            phase: SessionPhase::Online,
+            server_id: "MegaCraft".to_owned(),
+            latency_ms: 12,
+            error: String::new(),
+        };
+        *SESSION.lock().unwrap() = Some(SessionSlot {
+            generation,
+            info: expected.clone(),
+            pending: true,
+        });
+        assert_eq!(session_info(), Some(expected.clone()));
+        assert_eq!(session_pump(), Some(expected));
+        assert_eq!(session_pump(), None);
+        clear_session();
     }
 }

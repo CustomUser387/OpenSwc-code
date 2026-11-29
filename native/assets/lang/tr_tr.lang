@@ -1,0 +1,15 @@
+# Clean-room Turkish strings, seeded from UI literals observed in the binary.
+ui.settings=Ayarlar
+ui.settings.advanced=Gelişmiş ayarlar
+ui.video=Video
+ui.controls=Kontroller
+ui.general=Genel bilgiler
+ui.add_server=Sunucu ekle
+ui.language=Dil
+ui.system_language=Sistem dili
+ui.cancel=İptal
+ui.edit_world=Dünyayı düzenle
+ui.delete_world=Dünyayı sil
+ui.worlds=Dünyalar
+ui.play=Oyna
+ui.multiplayer=Çok oyunculu

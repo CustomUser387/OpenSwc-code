@@ -118,6 +118,7 @@ impl LuaVm {
             // sources. Shape stubs let every module load; real engine bindings
             // replace them subsystem by subsystem (docs/ENGINE_PLAN.md).
             crate::game_bindings::register_game(state);
+            crate::events::register(state);
 
             lua_getglobal(state, cstr("package").as_ptr());
             lua_getfield(state, -1, cstr("preload").as_ptr());
@@ -192,6 +193,7 @@ impl LuaVm {
 
 impl Drop for LuaVm {
     fn drop(&mut self) {
+        crate::events::unregister(self.state);
         unsafe { lua_close(self.state) }
     }
 }

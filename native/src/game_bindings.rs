@@ -13,6 +13,7 @@ use crate::game_bindings_generated::{GAME_FUNCTIONS, GAME_MODULES};
 
 // lua_upvalueindex(1) == LUA_REGISTRYINDEX - 1, with LUAI_MAXSTACK = 1_000_000.
 const UPVALUE_1: c_int = -1_001_001;
+const LUA_TBOOLEAN: c_int = 1;
 const LUA_TNUMBER: c_int = 3;
 const LUA_TSTRING: c_int = 4;
 const LUA_TTABLE: c_int = 5;
@@ -21,10 +22,13 @@ type LuaState = c_void;
 
 #[link(name = "lua", kind = "static")]
 extern "C" {
+    fn lua_absindex(L: *mut LuaState, idx: c_int) -> c_int;
     fn lua_createtable(L: *mut LuaState, narr: c_int, nrec: c_int);
+    fn lua_gettop(L: *mut LuaState) -> c_int;
     fn lua_getfield(L: *mut LuaState, idx: c_int, k: *const c_char) -> c_int;
     fn lua_getglobal(L: *mut LuaState, name: *const c_char) -> c_int;
     fn lua_pushboolean(L: *mut LuaState, b: c_int);
+    fn lua_pushnil(L: *mut LuaState);
     fn lua_pushcclosure(
         L: *mut LuaState,
         f: Option<unsafe extern "C" fn(*mut LuaState) -> c_int>,
@@ -33,11 +37,15 @@ extern "C" {
     fn lua_pushlstring(L: *mut LuaState, s: *const c_char, len: usize) -> *const c_char;
     fn lua_pushnumber(L: *mut LuaState, n: f64);
     fn lua_pushvalue(L: *mut LuaState, idx: c_int);
+    fn lua_next(L: *mut LuaState, idx: c_int) -> c_int;
+    fn lua_rawseti(L: *mut LuaState, idx: c_int, n: i64);
     fn lua_setfield(L: *mut LuaState, idx: c_int, k: *const c_char);
     fn lua_setglobal(L: *mut LuaState, name: *const c_char);
     fn lua_setmetatable(L: *mut LuaState, objindex: c_int) -> c_int;
     fn lua_settop(L: *mut LuaState, idx: c_int);
     fn lua_tolstring(L: *mut LuaState, idx: c_int, len: *mut usize) -> *const c_char;
+    fn lua_toboolean(L: *mut LuaState, idx: c_int) -> c_int;
+    fn lua_tointegerx(L: *mut LuaState, idx: c_int, isnum: *mut c_int) -> i64;
     // Lua 5.4 exposes lua_tonumber as a macro over lua_tonumberx.
     fn lua_tonumberx(L: *mut LuaState, idx: c_int, isnum: *mut c_int) -> f64;
     fn lua_type(L: *mut LuaState, idx: c_int) -> c_int;
@@ -92,6 +100,17 @@ unsafe fn table_string(L: *mut LuaState, idx: c_int, key: &str) -> Option<String
     value
 }
 
+unsafe fn table_bool(L: *mut LuaState, idx: c_int, key: &str) -> Option<bool> {
+    if field_type(L, idx, key) != LUA_TBOOLEAN {
+        return None;
+    }
+    let key = cstr(key);
+    lua_getfield(L, idx, key.as_ptr());
+    let value = lua_toboolean(L, -1) != 0;
+    lua_settop(L, -2);
+    Some(value)
+}
+
 unsafe fn table_number(L: *mut LuaState, idx: c_int, key: &str) -> Option<f64> {
     if field_type(L, idx, key) != LUA_TNUMBER {
         return None;
@@ -101,6 +120,17 @@ unsafe fn table_number(L: *mut LuaState, idx: c_int, key: &str) -> Option<f64> {
     let value = lua_tonumberx(L, -1, ptr::null_mut());
     lua_settop(L, -2);
     Some(value)
+}
+
+unsafe fn value_position(L: *mut LuaState, idx: c_int) -> Option<[f32; 3]> {
+    if lua_type(L, idx) != LUA_TTABLE {
+        return None;
+    }
+    Some([
+        table_number(L, idx, "x").unwrap_or(0.0) as f32,
+        table_number(L, idx, "y").unwrap_or(0.0) as f32,
+        table_number(L, idx, "z").unwrap_or(0.0) as f32,
+    ])
 }
 
 unsafe fn table_position(L: *mut LuaState, idx: c_int, key: &str) -> Option<[f32; 3]> {
@@ -114,6 +144,128 @@ unsafe fn table_position(L: *mut LuaState, idx: c_int, key: &str) -> Option<[f32
     let z = table_number(L, -1, "z").unwrap_or(0.0) as f32;
     lua_settop(L, -2);
     Some([x, y, z])
+}
+
+/// Convert a shared JSON value into the Lua value expected by `g.storage`.
+unsafe fn push_json(L: *mut LuaState, value: &crate::json::Json) {
+    use crate::json::Json;
+    match value {
+        Json::Null => {
+            lua_pushboolean(L, 0);
+        }
+        Json::Bool(boolean) => lua_pushboolean(L, *boolean as c_int),
+        Json::Number(number) => lua_pushnumber(L, *number),
+        Json::String(text) => {
+            lua_pushlstring(L, text.as_ptr() as *const c_char, text.len());
+        }
+        Json::Array(items) => {
+            lua_createtable(L, items.len() as c_int, 0);
+            let table = lua_gettop(L);
+            for (index, item) in items.iter().enumerate() {
+                push_json(L, item);
+                lua_rawseti(L, table, index as i64 + 1);
+            }
+        }
+        Json::Object(map) => {
+            lua_createtable(L, 0, map.len() as c_int);
+            let table = lua_gettop(L);
+            for (key, item) in map {
+                push_json(L, item);
+                lua_setfield(L, table, cstr(key).as_ptr());
+            }
+        }
+    }
+}
+
+/// Convert a Lua table/scalar into the shared JSON tree.
+unsafe fn lua_json(L: *mut LuaState, idx: c_int) -> crate::json::Json {
+    use crate::json::Json;
+    match lua_type(L, idx) {
+        LUA_TBOOLEAN => Json::Bool(lua_toboolean(L, idx) != 0),
+        LUA_TNUMBER => Json::Number(lua_tonumberx(L, idx, ptr::null_mut())),
+        LUA_TSTRING => Json::String(value_string(L, idx).unwrap_or_default()),
+        LUA_TTABLE => {
+            // `lua_next` needs a stable index: pushing the first key would
+            // otherwise turn a relative `idx` into the key itself.
+            let table = lua_absindex(L, idx);
+            let mut array: Vec<(i64, Json)> = Vec::new();
+            let mut object = std::collections::BTreeMap::new();
+            lua_pushnil(L);
+            while lua_next(L, table) != 0 {
+                let value = lua_json(L, -1);
+                if lua_type(L, -2) == LUA_TNUMBER {
+                    array.push((lua_tointegerx(L, -2, ptr::null_mut()), value));
+                } else if let Some(key) = value_string(L, -2) {
+                    object.insert(key, value);
+                }
+                lua_settop(L, -2); // pop value, leave key for lua_next
+            }
+            if object.is_empty() {
+                array.sort_by_key(|&(index, _)| index);
+                Json::Array(array.into_iter().map(|(_, value)| value).collect())
+            } else {
+                Json::Object(object)
+            }
+        }
+        _ => Json::Null,
+    }
+}
+
+unsafe fn push_vec3(L: *mut LuaState, values: [f32; 3]) {
+    lua_createtable(L, 3, 0);
+    set_number(L, "x", values[0] as f64);
+    set_number(L, "y", values[1] as f64);
+    set_number(L, "z", values[2] as f64);
+}
+
+unsafe fn push_entity(L: *mut LuaState, entity: &crate::entities::Entity) {
+    lua_createtable(L, 0, 10);
+    let table = lua_gettop(L);
+    set_number(L, "id", entity.id as f64);
+    set_string(L, "type", &entity.kind);
+    set_string(L, "name", &entity.name);
+    set_number(L, "health", entity.health as f64);
+    set_bool(L, "visible", entity.visible);
+    push_vec3(L, entity.position);
+    lua_setfield(L, table, cstr("position").as_ptr());
+    push_vec3(L, entity.rotation);
+    lua_setfield(L, table, cstr("rotation").as_ptr());
+    push_vec3(L, entity.scale);
+    lua_setfield(L, table, cstr("scale").as_ptr());
+    push_json(L, &entity.options);
+    lua_setfield(L, table, cstr("options").as_ptr());
+}
+
+unsafe fn make_settings_handle(L: *mut LuaState, id: &str, name: &str, value: &crate::json::Json) {
+    make_handle(L);
+    let handle = lua_gettop(L);
+    set_string(L, "id", id);
+    set_string(L, "name", name);
+    push_json(L, value);
+    lua_setfield(L, handle, cstr("value").as_ptr());
+    let get = cstr("getValue");
+    lua_pushcclosure(L, Some(settings_get_value), 0);
+    lua_setfield(L, handle, get.as_ptr());
+    let set = cstr("setValue");
+    lua_pushcclosure(L, Some(settings_set_value), 0);
+    lua_setfield(L, handle, set.as_ptr());
+}
+
+unsafe extern "C" fn settings_get_value(L: *mut LuaState) -> c_int {
+    lua_getfield(L, 1, cstr("value").as_ptr());
+    1
+}
+
+unsafe extern "C" fn settings_set_value(L: *mut LuaState) -> c_int {
+    let id = table_string(L, 1, "id").unwrap_or_default();
+    if !id.is_empty() {
+        let value = lua_json(L, 2);
+        crate::settings::set(&crate::settings::setting_id(&id), value.clone());
+        push_json(L, &value);
+        lua_setfield(L, 1, cstr("value").as_ptr());
+    }
+    lua_pushvalue(L, 1);
+    1
 }
 
 unsafe fn lua_block_position(L: *mut LuaState, idx: c_int) -> Option<(i32, i32, i32)> {
@@ -163,19 +315,20 @@ fn is_boolean(name: &str) -> bool {
 }
 
 fn is_number(name: &str) -> bool {
-    name != "runtime.info"
-        && (name.contains("getExp")
-            || name.contains("getLevel")
-            || name.contains("getTime")
-            || name.contains("getBiomeId")
-            || name.contains("getBlock")
-            || name.contains("getLight")
-            || name.ends_with("codepoint")
-            || name.ends_with("getState"))
+    matches!(
+        name,
+        "player.getExp"
+            | "player.getLevel"
+            | "world.getTime"
+            | "world.getBiomeId"
+            | "world.getBlock"
+            | "world.getLight"
+            | "fonts.codepoint"
+    ) || name.ends_with("getState")
 }
 
 fn is_string(name: &str) -> bool {
-    matches!(name, "resources.readText" | "world.getSignText" | "chat.print")
+    matches!(name, "resources.readText" | "world.getSignText")
 }
 
 fn is_handle(name: &str) -> bool {
@@ -204,6 +357,63 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
     };
 
     match full_name {
+        "events.on" => {
+            let name = value_string(L, 1).unwrap_or_default();
+            crate::events::register_listener(L, &name, 2, 3);
+        }
+        "lifecycle.onWorldLeave" => {
+            crate::events::register_listener(L, "world_leave", 2, 0);
+        }
+        "lifecycle.onDisable" => {
+            crate::events::register_listener(L, "lifecycle_disable", 2, 0);
+        }
+        "chat.print" => {
+            let text = value_string(L, 1).unwrap_or_default();
+            crate::chat::print(&text);
+            lua_pushboolean(L, 1);
+        }
+        "chat.send" => {
+            let text = value_string(L, 1).unwrap_or_default();
+            lua_pushboolean(L, crate::chat::send(&text) as c_int);
+        }
+        "ui.toast" => {
+            let text = value_string(L, 1).unwrap_or_default();
+            crate::ui::toast(&text);
+            lua_pushboolean(L, 1);
+        }
+        "storage.get" => {
+            let key = value_string(L, 1).unwrap_or_default();
+            match crate::settings::get(&key) {
+                Some(value) => push_json(L, &value),
+                None if lua_type(L, 2) > 0 => lua_pushvalue(L, 2),
+                None => lua_createtable(L, 0, 0),
+            }
+        }
+        "storage.set" => {
+            let key = value_string(L, 1).unwrap_or_default();
+            if !key.is_empty() {
+                crate::settings::set(&key, lua_json(L, 2));
+                lua_pushboolean(L, 1);
+            } else {
+                lua_pushboolean(L, 0);
+            }
+        }
+        "settings.toggle" | "settings.text" | "settings.slider" => {
+            let id = table_string(L, 1, "id")
+                .or_else(|| table_string(L, 1, "name"))
+                .unwrap_or_else(|| "setting".to_owned());
+            let name = table_string(L, 1, "name").unwrap_or_else(|| id.clone());
+            let default = table_string(L, 1, "default")
+                .map(crate::json::Json::String)
+                .or_else(|| table_bool(L, 1, "default").map(crate::json::Json::Bool))
+                .or_else(|| table_number(L, 1, "default").map(crate::json::Json::Number))
+                .or_else(|| table_bool(L, 1, "value").map(crate::json::Json::Bool))
+                .or_else(|| table_number(L, 1, "value").map(crate::json::Json::Number))
+                .unwrap_or_else(|| crate::json::Json::Bool(full_name == "settings.toggle"));
+            let key = crate::settings::setting_id(&id);
+            let value = crate::settings::get(&key).unwrap_or(default);
+            make_settings_handle(L, &id, &name, &value);
+        }
         "runtime.info" => {
             lua_createtable(L, 0, 0);
             set_string(L, "id", "megacraft-pe");
@@ -231,11 +441,15 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
             }
         }
         "worlds.register" => {
+            let previous = crate::save::active_world();
+            let was_online = crate::network::current_target().is_some();
             let id = table_string(L, 1, "id")
                 .or_else(|| table_string(L, 1, "name"))
                 .unwrap_or_else(|| "local_world".to_owned());
             let name = table_string(L, 1, "name").unwrap_or_else(|| id.clone());
             let seed = table_number(L, 1, "seed").unwrap_or(403.0) as i64;
+            crate::network::clear_target();
+            crate::network::clear_session();
             crate::save::activate_world(&id);
             if let Ok(mut meta) = crate::save::metadata().lock() {
                 meta.set("name", crate::json::Json::String(name));
@@ -244,22 +458,68 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                     meta.set("generator", crate::json::Json::String(generator));
                 }
             }
+            if previous.as_deref() != Some(id.as_str()) || was_online {
+                let old = previous.unwrap_or_default();
+                crate::events::emit(
+                    "world_leave",
+                    &[
+                        ("id", crate::events::Field::from(old.as_str())),
+                        ("online", crate::events::Field::Bool(was_online)),
+                    ],
+                );
+            }
+            crate::events::emit(
+                "world_enter",
+                &[
+                    ("id", crate::events::Field::from(id.as_str())),
+                    ("online", crate::events::Field::Bool(false)),
+                ],
+            );
             let bytes = id.as_bytes();
             lua_pushlstring(L, bytes.as_ptr() as *const c_char, bytes.len());
         }
         "worlds.enter" => {
+            let previous = crate::save::active_world();
+            let was_online = crate::network::current_target().is_some();
+            if previous.is_some() || was_online {
+                let old = previous.unwrap_or_default();
+                crate::events::emit(
+                    "world_leave",
+                    &[
+                        ("id", crate::events::Field::from(old.as_str())),
+                        ("online", crate::events::Field::Bool(was_online)),
+                    ],
+                );
+            }
+
             let raw = lua_tolstring(L, 1, ptr::null_mut());
             let mut local_id = None;
+            let mut online_id = None;
             if !raw.is_null() {
                 if let Ok(address) = CStr::from_ptr(raw).to_str() {
-                    if let Ok(session) = crate::network::parse_address(address) {
-                        crate::network::set_target(session);
-                    } else {
-                        local_id = Some(address.to_owned());
-                        crate::save::activate_world(address);
+                    match crate::network::parse_address(address) {
+                        Ok(session) => {
+                            online_id = Some(format!("{}:{}", session.host, session.port));
+                            crate::network::set_target(session.clone());
+                            crate::network::start_session(&session);
+                        }
+                        Err(_) => {
+                            local_id = Some(address.to_owned());
+                            crate::network::clear_target();
+                            crate::network::clear_session();
+                            crate::save::activate_world(address);
+                        }
                     }
                 }
             }
+            let entered = local_id.clone().or(online_id.clone()).unwrap_or_default();
+            crate::events::emit(
+                "world_enter",
+                &[
+                    ("id", crate::events::Field::from(entered.as_str())),
+                    ("online", crate::events::Field::Bool(online_id.is_some())),
+                ],
+            );
             if let Some(id) = local_id {
                 let bytes = id.as_bytes();
                 lua_pushlstring(L, bytes.as_ptr() as *const c_char, bytes.len());
@@ -372,7 +632,121 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                 .unwrap_or(0);
             lua_pushnumber(L, id as f64);
         }
-        "storage.get" | "resources.readJson" | "effects.get" | "inventory.getEnchantments" => {
+        "entities.register" => {
+            let id = table_string(L, 1, "id")
+                .or_else(|| table_string(L, 1, "type"))
+                .or_else(|| table_string(L, 1, "name"))
+                .unwrap_or_else(|| "entity".to_owned());
+            let registered = crate::entities::register(&id, lua_json(L, 1));
+            let bytes = registered.as_bytes();
+            lua_pushlstring(L, bytes.as_ptr() as *const c_char, bytes.len());
+        }
+        "entities.spawn" => {
+            let kind = table_string(L, 1, "type")
+                .or_else(|| table_string(L, 1, "id"))
+                .unwrap_or_default();
+            let position = table_position(L, 1, "position")
+                .or_else(|| value_position(L, 1))
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let id = crate::entities::spawn(&kind, position, lua_json(L, 1));
+            lua_pushnumber(L, id as f64);
+        }
+        "entities.get" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            match crate::entities::get(id) {
+                Some(entity) => push_entity(L, &entity),
+                None => lua_pushnil(L),
+            }
+        }
+        "entities.remove" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            lua_pushboolean(L, crate::entities::remove(id) as c_int);
+        }
+        "entities.setPosition" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let position = value_position(L, 2).or_else(|| table_position(L, 2, "position"));
+            lua_pushboolean(L, match position {
+                Some(position) => crate::entities::set_position(id, position) as c_int,
+                None => 0,
+            });
+        }
+        "entities.setRotation" | "entities.setScale" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let value = value_position(L, 2).unwrap_or([0.0, 0.0, 0.0]);
+            let ok = if full_name == "entities.setRotation" {
+                crate::entities::set_rotation(id, value)
+            } else {
+                crate::entities::set_scale(id, value)
+            };
+            lua_pushboolean(L, ok as c_int);
+        }
+        "entities.setName" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let name = value_string(L, 2).unwrap_or_default();
+            lua_pushboolean(L, crate::entities::set_name(id, &name) as c_int);
+        }
+        "entities.setVisible" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let visible = lua_toboolean(L, 2) != 0;
+            lua_pushboolean(L, crate::entities::set_visible(id, visible) as c_int);
+        }
+        "entities.setPose" | "entities.setMaterial" | "entities.setCollision" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let key = match full_name {
+                "entities.setPose" => "pose",
+                "entities.setMaterial" => "material",
+                _ => "collision",
+            };
+            lua_pushboolean(L, crate::entities::set_option(id, key, lua_json(L, 2)) as c_int);
+        }
+        "entities.setUniform" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let name = value_string(L, 2).unwrap_or_default();
+            let key = format!("uniform.{name}");
+            lua_pushboolean(L, crate::entities::set_option(id, &key, lua_json(L, 3)) as c_int);
+        }
+        "entities.playAnimation" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let animation = value_string(L, 2).unwrap_or_default();
+            lua_pushboolean(L, crate::entities::set_option(id, "animation", crate::json::Json::String(animation)) as c_int);
+        }
+        "entities.stopAnimation" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            lua_pushboolean(L, crate::entities::set_option(id, "animation", crate::json::Json::Null) as c_int);
+        }
+        "entities.attachCamera" | "entities.detachCamera" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let attached = full_name == "entities.attachCamera";
+            let options = if attached { lua_json(L, 2) } else { crate::json::Json::Null };
+            lua_pushboolean(L, crate::entities::set_option(id, "camera", options) as c_int);
+        }
+        "entities.damage" => {
+            let id = lua_tonumberx(L, 1, ptr::null_mut()) as u64;
+            let amount = lua_tonumberx(L, 2, ptr::null_mut()) as f32;
+            lua_pushnumber(L, crate::entities::damage(id, amount).unwrap_or(-1.0) as f64);
+        }
+        "world.spawnMob" => {
+            let kind = value_string(L, 1)
+                .or_else(|| table_string(L, 1, "type"))
+                .unwrap_or_default();
+            let position = value_position(L, 2).unwrap_or([0.0, 0.0, 0.0]);
+            let id = crate::entities::spawn(&kind, position, lua_json(L, 3));
+            lua_pushnumber(L, id as f64);
+        }
+        "world.dropItem" => {
+            let position = value_position(L, 1).unwrap_or([0.0, 0.0, 0.0]);
+            let id = crate::entities::spawn("item", position, lua_json(L, 2));
+            lua_pushnumber(L, id as f64);
+        }
+        "world.getEntities" => {
+            lua_createtable(L, 0, 0);
+            let table = lua_gettop(L);
+            for (index, entity) in crate::entities::all().iter().enumerate() {
+                push_entity(L, entity);
+                lua_rawseti(L, table, index as i64 + 1);
+            }
+        }
+        "resources.readJson" | "effects.get" | "inventory.getEnchantments" => {
             lua_createtable(L, 0, 0);
         }
         _ if is_handle(full_name) => make_handle(L),
@@ -422,5 +796,75 @@ mod tests {
         assert!(GAME_MODULES.len() >= 29);
         assert!(GAME_FUNCTIONS.len() >= 136);
         assert!(GAME_FUNCTIONS.iter().any(|&(m, f)| m == "world" && f == "getDimension"));
+    }
+
+    #[test]
+    fn lua_storage_settings_and_toast_use_native_state() {
+        use crate::lua_vm::LuaVm;
+
+        let vm = LuaVm::new().expect("Lua state");
+        vm.exec(
+            r#"
+            game.storage.set("lua.test.nested", {a = 1, b = {true, "x"}})
+            local value = game.storage.get("lua.test.nested")
+            assert(value.a == 1 and value.b[1] == true and value.b[2] == "x")
+            local handle = game.settings.toggle{id = "lua_probe", name = "Lua probe", default = false}
+            assert(handle:getValue() == false)
+            handle:setValue(true)
+            assert(handle:getValue() == true)
+            assert(game.storage.get("settings.lua_probe") == true)
+            game.ui.toast("lua toast")
+            "#,
+        )
+        .unwrap();
+        assert!(crate::ui::recent().iter().any(|line| line == "lua toast"));
+    }
+
+    #[test]
+    fn recovered_plugin_commands_consume_chat() {
+        use crate::lua_vm::LuaVm;
+
+        let vm = LuaVm::new().expect("Lua state");
+        vm.load_api().expect("recovered API loads");
+        vm.exec(
+            r#"
+            local pm = require("pocketmine")
+            plugin_probe = pm.PluginBase("command-probe")
+            plugin_probe:registerCommand("probe", function(_, args)
+                command_args = args
+            end)
+            "#,
+        )
+        .unwrap();
+        assert!(!crate::chat::send("/probe alpha"));
+        vm.exec("assert(command_args[1] == 'alpha')").unwrap();
+    }
+
+    #[test]
+    fn lua_entity_api_spawns_and_updates_mobs() {
+        use crate::lua_vm::LuaVm;
+
+        let _guard = crate::entities::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::entities::clear();
+        let vm = LuaVm::new().expect("Lua state");
+        vm.exec(
+            r#"
+            local id = game.world.spawnMob("pig", {x = 1, y = 64, z = 2}, {health = 10})
+            local snapshot = game.entities.get(id)
+            assert(snapshot.type == "pig" and snapshot.health == 10)
+            assert(snapshot.position.x == 1 and snapshot.position.y == 64)
+            assert(game.entities.setPosition(id, {x = 3, y = 4, z = 5}))
+            snapshot = game.entities.get(id)
+            assert(snapshot.position.x == 3 and snapshot.position.z == 5)
+            assert(game.entities.setName(id, "Piggy") and game.entities.setVisible(id, false))
+            assert(game.entities.damage(id, 2) == 8)
+            local definition = game.entities.register{id = "test_pig", type = "pig"}
+            assert(definition == "test_pig")
+            assert(#game.world.getEntities() == 1)
+            assert(game.entities.remove(id) and game.entities.get(id) == nil)
+            "#,
+        )
+        .unwrap();
+        crate::entities::clear();
     }
 }

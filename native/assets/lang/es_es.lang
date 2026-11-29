@@ -1,0 +1,15 @@
+# Clean-room Spanish strings, seeded from UI literals observed in the binary.
+ui.settings=Ajustes
+ui.settings.advanced=Ajustes avanzados
+ui.video=Vídeo
+ui.controls=Controles
+ui.general=Información general
+ui.add_server=Añadir servidor
+ui.language=Idioma
+ui.system_language=Idioma del sistema
+ui.cancel=Cancelar
+ui.edit_world=Editar mundo
+ui.delete_world=Eliminar mundo
+ui.worlds=Mundos
+ui.play=Jugar
+ui.multiplayer=Multijugador

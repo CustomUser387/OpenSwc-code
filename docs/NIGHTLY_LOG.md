@@ -128,17 +128,110 @@
   conversion, `level.json`/`player.json` metadata, and Lua bindings for local
   world registration, block read/write, light/biome queries and world dimension.
   Host suite: **18/18** pass; both Android libraries build with exactly 10 exports.
+- Full `tools/build_all.ps1` after P5: **green**. Assets 1336/1336, signed parity
+  APK rebuilt, 5/5 Lua modules parse, 10/10 exports per ABI with no extras.
+  String coverage: arm64 **2080/25 048 (8.3%)**, armv7 **2023/29 995 (6.7%)**.
+
+### 2026-11-29 — P6 native continuity pass
+
+- Toolchain rechecked: Cargo **1.100.1**, portable Git **2.51.1**, Android SDK with
+  NDK `27.2.12479018` present. `upstream/` contains the pinned Cuberite
+  (`7fd3fa5c`) and mc-rs (`b3430d8`) snapshots; Horizon `c9dd1c5` still returns
+  HTTP 404, so no verbatim mob/structure port is possible.
+- `tools/check_lua.py`: **5/5** recovered Lua modules parse under Lua 5.4.9; the
+  split modules are `api_base/content/ui/camera/gameplay.lua`.
+- Added `native/src/events.rs`: private Lua listener table, priority-ordered
+  dispatch, cancel handles, and `false` meaning "consume the default action".
+  Native code emits `tick`, `chat_send`, `world_leave`, `world_enter` and
+  `lifecycle_disable`.
+- Added `native/src/chat.rs`, `native/src/settings.rs`, `native/src/ui.rs`:
+  bounded chat log, JSON settings/storage with file persistence on Android,
+  and a bounded toast queue rendered by the Android HUD.
+- Added `native/src/entities.rs`: minimal stable entity registry behind
+  `g.entities.*`, `g.world.spawnMob/dropItem/getEntities`; no original AI/models.
+- `native/src/game_bindings.rs` now converts nested Lua tables ↔ JSON safely,
+  honours boolean/toggle defaults, and emits world events from `worlds.register`
+  and `worlds.enter`. Local worlds clear the previous online target.
+- `native/src/renderer.rs` keeps the Lua VM alive for the whole session, emits
+  `tick` with the raylib frame time, flushes settings on exit, and draws the last
+  chat line and toast. Dynamic export count is unchanged by design.
+- Host suite: **34/34** tests pass (was 18/18): added priority/cancel, chat command
+  consumption, settings disk round trip, Lua storage/settings/toast bindings and
+  a Lua entity spawn/update/remove test. Fixed a Lua-stack bug where a relative
+  table index was invalidated by `lua_pushnil` during nested JSON conversion.
 
 ### Current blockers
 
-1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.
-2. Mojang 1.12.2 textures must not be published.
-3. Renderer mesh/shader wiring, mobs, live socket sessions and the remaining Lua
-   gameplay bindings still live only in the original `.so`.
+1. Horizon source remains unavailable (pinned GitHub commit is HTTP 404); mob
+   models/AI and original structures cannot be ported verbatim.
+2. Mojang 1.12.2 textures must not be published from `original/assets`.
+3. Full greedy mesh/textures/shader, arbitrary Lua widget/window drawing, mob
+   visuals, encrypted login/join and most remaining gameplay bindings still live
+   only in the original `.so`. Coarse generated surface cubes and status probes
+   are now native, but they are not full protocol/rendering parity.
+
+### Coverage estimate
+
+- Assets/export surface: **100%** (1336/1336 byte-identical assets, 10/10 symbols
+  on both ABIs in the verified parity pipeline).
+- Lua API name surface: **100%** (145/145 generated calls); native behaviour behind
+  that surface is **partial**: event/chat/storage/settings/entity/audio/world/save
+  paths are real, other calls remain shape stubs.
+- Playable feature coverage: roughly **30–40%** of the original feature set. Low
+  string retention (arm64 8.3%, armv7 6.7%) confirms most engine strings are still
+  absent; this is not presented as parity.
 
 ### Next actions
 
-1. Replace the stub `game` table with native bindings and route engine events into Lua.
-2. Port Cuberite prefabs / Horizon structures once a mirror of the deleted commit is found.
-3. Repair the four JADX-broken Java classes from smali, beginning with `MainActivity`.
-4. Run the parity checklist on a device/emulator with a fixed world seed.
+1. Finish the JADX repair/meaningful renaming pass and verify Gradle Java compilation.
+2. Run `tools/build_all.ps1` again after the Java pass and record fresh parity numbers.
+3. Wire Cuberite prefab decoration and `save.rs` chunks into a live renderer mesh
+   with the shipped shaders/textures.
+4. Drive real RakNet/Java sockets from the render loop and add reliable frames.
+5. Run the parity checklist on a device/emulator with a fixed world seed.
+
+### 2026-11-29 — P6 live session, menus and surface render
+
+- Extended `native/src/network.rs` from pure codecs to non-blocking status
+  sessions: RakNet unconnected ping/pong, Open Connection Request/Reply 1/2 with
+  inverted IPv4 address encoding, reliable frame sets, Java 1.12.2 status reads
+  and a one-shot `SessionSlot` pump. `g.worlds.enter` now starts a worker probe;
+  the render thread publishes `network_status` to Lua and shows host/port/phase.
+- Added `native/src/ui.rs` menu stack: Main, Worlds, Multiplayer, Settings and
+  World screens; localized labels from the five `.lang` tables; keyboard/JNI
+  navigation; locale cycling persisted under `ui_language`; `ui_screen` and
+  `ui_action` events. `ui.toast` and chat remain visible in the HUD.
+- Extended `native/src/worldgen_bridge.rs` with deterministic world-space
+  `SurfaceCube` columns, consumed by `native/src/renderer.rs` through raylib
+  `BeginMode3D`/`DrawCube`. This is a real generated surface view, not the old
+  flat placeholder, but still a coarse mesher without shipped textures/shaders.
+- `lib.rs` keeps the last JNI values for diagnostics and exposes queued
+  one-shot event consumers privately, so no dynamic export was added.
+- Host suite: **41/41** tests pass (was 38/38); Android `cargo ndk` build succeeds
+  for arm64-v8a and armeabi-v7a; `compare_exports.py` still reports 10/10 with
+  no missing or extra symbols on both ABIs.
+
+### 2026-11-29 — final P6 verification
+
+- Java repair completed: all **102** derived Java files compile and are included
+  in the Gradle source set. A forced
+  `--rerun-tasks :app:compileReleaseJavaWithJavac` reports `BUILD SUCCESSFUL`,
+  with all nine `nativeOn*` JNI declarations byte-for-byte preserved. The
+  repair method, renames and limits are recorded in `docs/JAVA_RECOVERY.md`.
+- Full `tools/build_all.ps1` completed successfully: host tests **41/41**, both
+  native libraries build, Gradle `assembleDebug` succeeds, exports **10/10** on
+  both ABIs with no extras, Lua **5/5**, signed parity APK assembled, assets
+  **1336/1336** byte-identical.
+- Fresh string check: arm64 **2105/25048 shared (8.4%)**, armv7
+  **2063/29995 shared (6.9%)**. This is a tracked coverage metric, not a claim
+  of string parity.
+
+### Current next actions
+
+1. Replace surface cubes with greedy chunk meshing plus shipped textures/shaders.
+2. Extend network status probes to full RakNet/Java login, encryption and game
+   packet batches.
+3. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
+4. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
+5. Keep `docs/JAVA_RECOVERY.md` honest about the few simplified JADX
+   `try`/`finally` paths if native integration tests expose edge cases.

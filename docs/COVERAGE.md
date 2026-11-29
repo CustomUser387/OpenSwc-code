@@ -6,43 +6,50 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 
 | Subsystem | Source available | Ported | Notes |
 |---|---|---|---|
-| Android launcher (`MainActivity` + 101 classes) | JADX reference (102 files) + smali | Scaffold | JADX output has ~100 javac errors; parity APK keeps the original DEX |
+| Android launcher (`MainActivity` + 101 classes) | JADX reference (102 files) + smali | Compiles | All 102 derived Java files are included; JADX artifacts were repaired and meaningfully renamed, `:app:compileReleaseJavaWithJavac` succeeds with 0 errors, and all nine JNI descriptors are unchanged. `docs/JAVA_RECOVERY.md` records the method and limits. |
 | Android manifest / resources | Yes (apktool) | Yes | package, permissions, theme, mipmaps reproduced |
 | Assets (textures, sounds, shaders, fonts) | Yes (verbatim) | Yes | 1 358 files, SHA-256 manifest; Mojang textures need replacement before publishing |
-| Lua mod API | Yes (~1 180 lines) | VM + `g.*` surface | Five modules run in a statically linked Lua 5.4.9 VM; all **145** `g.*` functions (including dynamic `g[kind].register`) are generated into `native/src/game_bindings_generated.rs`; audio, network and world bindings now have real behaviour behind the generated surface |
+| Lua mod API | Yes (~1 180 lines) | VM + `g.*` surface | Five modules run in a statically linked Lua 5.4.9 VM; all **145** `g.*` functions (including dynamic `g[kind].register`) are generated into `native/src/game_bindings_generated.rs`. Audio, network, saves, events, chat, settings/storage, toasts and a minimal entity registry now have real behaviour behind that surface; remaining calls are shape-correct stubs. |
 | JNI surface | Yes (9 signatures) | Yes | 10/10 dynamic exports (9 JNI + NativeActivity), no extras, both ABIs |
 | NativeActivity entry point | Yes (NDK header) | Yes | Rust-owned `ANativeActivity_onCreate`, C lifecycle shim with no-op callbacks |
-| Renderer (GLES) | raylib 5.5 identified from strings | Window loop compiled | `native/vendor/raylib` (zlib) statically linked with hidden visibility; Android `android_main` → Rust engine callback; placeholder sky/ground + Lua status text renders, world mesh pending |
-| World generation | Upstream pin vendored | Compiled | `native/vendor/worldgen` (mc-rs b3430d8) is a path dependency; `worldgen_bridge` tests pass for both ABIs; renderer/save consumer pending |
-| Structures / prefabs | Upstream pins vendored | Data only | Cuberite 7fd3fa5c prefabs staged in `native/vendor/cuberite`; Horizon c9dd1c5 returns HTTP 404; no loader yet |
-| Mobs / gameplay | Upstream pin unavailable | No | Horizon repo deleted/hidden; `HORIZON_MOBS_UPSTREAM.txt` was in the missing ZIP |
-| Networking / LAN | RakNet + Java bridge identified | Codecs + address selection | `native/src/network.rs` implements RakNet magic/ping/pong/open-request, Java VarInt/handshake/login (protocols 4/47/340) and Bedrock batch framing; `g.worlds.enter` stores the target; live socket session not yet driven from the render loop |
+| Renderer (GLES) | raylib 5.5 identified from strings | Window + surface render | `native/vendor/raylib` (zlib) statically linked with hidden visibility; Android `android_main` → Rust engine callback draws a generated chunk surface in 3D, a localized menu stack and the Lua chat/toast HUD. Full greedy meshing, shipped shaders/textures and mob visuals are still pending. |
+| World generation | Upstream pin vendored | Compiled + rendered | `native/vendor/worldgen` (mc-rs b3430d8) is a path dependency; `worldgen_bridge` now exposes deterministic world-space surface cubes consumed by the renderer and tested on the host. |
+| Structures / prefabs | Upstream pins vendored | Loader compiled | Cuberite 7fd3fa5c prefabs staged in `native/vendor/cuberite`; `structures.rs` parses 14 cubesets / 191 pieces and decorates generated chunks deterministically. Horizon c9dd1c5 returns HTTP 404. |
+| Mobs / gameplay | Upstream pin unavailable | Minimal registry | `entities.rs` keeps stable IDs, position/rotation/scale, health, visibility, names and arbitrary options for `g.entities.*`, `g.world.spawnMob/dropItem/getEntities`. No Horizon AI, animations or models were recovered; `HORIZON_MOBS_UPSTREAM.txt` was in the missing ZIP. |
+| Localization / UI | Clean-room `.lang` tables + recovered UI Lua | Localized menus + HUD | Five authored locale tables and `native/src/localization.rs` format `%s`/`%1$s` keys; `ui.rs` drives Main/Worlds/Multiplayer/Settings/World screens, keyboard/JNI navigation, locale cycling persisted in settings, `ui_screen`/`ui_action` events, and the renderer draws localized labels plus chat/toasts. Arbitrary Lua-defined widgets/windows are still stubbed. |
+| Networking / LAN | RakNet + Java bridge identified | Live probes + frame codecs | `native/src/network.rs` implements RakNet magic/ping/pong, Open Connection Request/Reply 1/2 with inverted IPv4 addresses, reliable frame sets, Java VarInt/handshake/status (protocols 4/47/340) and Bedrock batches. `g.worlds.enter` starts a non-blocking UDP/TCP probe; the render loop publishes `network_status` to Lua and shows host/port/phase. Gameplay packets and encryption remain unimplemented. |
 | Save format | Anvil/NBT identified from strings and Cuberite tools | NBT + region + JSON | `native/src/save.rs` parses/writes generic NBT, reads/writes 4 KiB Anvil region sectors with zlib/gzip, preserves unknown MegaCraft NBT tags, converts generated chunks to/from mc-rs `PopChunk`, and saves `level.json`/`player.json`; Lua world bindings use the in-memory chunk |
-| Sound system | `raudio`/miniaudio identified | Loader + playback | `native/src/audio.rs` parses `sounds.json`, registers Lua `SoundDefinition`s and applies distance/pan; hidden `native/src/audio_bridge.c` loads OGG/WAV from `assets/sound/**` via `AAssetManager` and calls raylib; host suite now 18/18 |
+| Sound system | `raudio`/miniaudio identified | Loader + playback | `native/src/audio.rs` parses `sounds.json`, registers Lua `SoundDefinition`s and applies distance/pan; hidden `native/src/audio_bridge.c` loads OGG/WAV from `assets/sound/**` via `AAssetManager` and calls raylib. |
 
 ## Buildability (verified 2026-11-29)
 
 - `cargo ndk -P 24 -t arm64-v8a -t armeabi-v7a ... build --release`: both libraries build.
 - `tools/compare_exports.py`: **10/10** dynamic exports match on both ABIs, no extras
   even after linking raylib, Lua and native_app_glue (all compiled hidden).
-- Gradle scaffold: `android/app` builds with a clean-room `MainActivity`; the
-  JADX reference is intentionally excluded from compilation.
+- Gradle scaffold: all 102 repaired JADX-derived Java files compile; a forced
+  `--rerun-tasks :app:compileReleaseJavaWithJavac` reports `BUILD SUCCESSFUL`,
+  and `assembleDebug` succeeds in the full pipeline. The pristine JADX tree in
+  `recovered/java` is kept only as reference.
 - `tools/rebuild_parity_apk.py`: assembles a signed, runnable APK from original smali
   with replacement native libraries; assets are 1336/1336 byte-identical.
 - `tools/check_lua.py`: 5/5 Lua modules parse under Lua 5.4.9.
 - `tools/gen_game_bindings.py`: regenerates the exhaustive 32-module / 145-function
   native binding list from `native/lua/api_*.lua`, including dynamic `register` calls.
-- `cargo test --release`: **18/18** host tests pass (Lua VM + generated `g.*` surface,
-  RakNet/Java/batch codecs, sounds.json/positional audio, NBT/Anvil/JSON save layer,
-  2 worldgen tests).
+- `cargo test --release`: **41/41** host tests pass (Lua VM + generated `g.*` surface,
+  RakNet offline handshake/reliable frames, Java status codecs, Bedrock batches,
+  sounds.json/positional audio, NBT/Anvil/JSON save layer, Cuberite prefabs, worldgen
+  surface cubes, event priority/cancel, chat commands, settings/storage round trips,
+  localized menu navigation, session pump and entity registry).
 
 ## What would move the needle most
 
-1. Vendor `upstream/mc-rs-b3430d8/crates/worldgen` into the Rust crate — largest available win.
-2. Port Cuberite prefabs / Horizon structures once a mirror of the deleted Horizon
-   commit is found.
-3. Repair the four JADX-broken Java classes by hand, one method at a time, using
-   the smali as ground truth.
-4. Use IDA 9.2 Hex-Rays on `libmegacraftpe.so` only for the small C ABI adapters
-   and lifecycle glue, not for the whole engine.
-5. Recover the two missing attribution files from any surviving source archive.
+1. Replace the coarse surface-cube renderer with a greedy chunk mesh using the
+   shipped textures/shaders and prefab/save decoration.
+2. Continue live socket work from status probes to full login/join: encrypted
+   Java sessions, RakNet connected control messages and game packet batches.
+3. Finish the JADX repair pass using the smali as ground truth and verify Gradle
+   Java compilation with the recovered classes included.
+4. Port Horizon mob/structure definitions only if a mirror of commit `c9dd1c5`
+   is found; the pinned GitHub URL is 404.
+5. Use IDA 9.2 Hex-Rays on `libmegacraftpe.so` only for small C ABI adapters and
+   lifecycle glue, never for assets or bulk engine code.

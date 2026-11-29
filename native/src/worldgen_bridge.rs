@@ -5,6 +5,7 @@
 //! is added, preserving the original ten-symbol export surface. The renderer
 //! and save layer that will consume `chunk_states` are still unported.
 
+use megacraft_worldgen::blocks::block_of;
 use megacraft_worldgen::{Chunk, ChunkGenerator};
 
 /// Owning wrapper around the thread-safe, read-only generator.
@@ -37,6 +38,51 @@ impl WorldGen {
         }
         out
     }
+
+    /// One drawable column per horizontal block position. The renderer uses
+    /// this coarse surface view until a full greedy chunk mesher is ported; the
+    /// block id is kept so colouring stays tied to real generated data.
+    pub fn surface_cubes(&self, chunk_x: i32, chunk_z: i32) -> Vec<SurfaceCube> {
+        let chunk = self.generate(chunk_x, chunk_z);
+        let mut out = Vec::with_capacity(16 * 16);
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in (0..256).rev() {
+                    let state = chunk.blocks.get(x, y, z);
+                    let block = block_of(state);
+                    if block != megacraft_worldgen::blocks::id::AIR {
+                        out.push(SurfaceCube {
+                            x: (chunk_x * 16 + x) as f32 + 0.5,
+                            y: y as f32 + 0.5,
+                            z: (chunk_z * 16 + z) as f32 + 0.5,
+                            block,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceCube {
+    /// World-space centre of the cube.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Numeric 1.12.2 block id, independent of metadata.
+    pub block: u16,
+}
+
+/// Seed of the active world, falling back to the original build's default.
+pub fn current_seed() -> i64 {
+    crate::save::metadata()
+        .lock()
+        .ok()
+        .and_then(|metadata| metadata.get("seed").and_then(crate::json::Json::as_f64))
+        .unwrap_or(403.0) as i64
 }
 
 #[cfg(test)]
@@ -56,5 +102,17 @@ mod tests {
     fn different_coordinates_differ() {
         let gen = WorldGen::new(403);
         assert_ne!(gen.chunk_states(0, 0), gen.chunk_states(1, 0));
+    }
+
+    #[test]
+    fn surface_cubes_are_deterministic_and_world_spaced() {
+        let gen = WorldGen::new(403);
+        let first = gen.surface_cubes(1, -1);
+        assert_eq!(first.len(), 256);
+        assert_eq!(first, gen.surface_cubes(1, -1));
+        assert!(first.iter().all(|cube| cube.x >= 16.5 && cube.x < 32.5));
+        assert!(first.iter().all(|cube| cube.z >= -15.5 && cube.z < 0.5));
+        assert!(first.iter().all(|cube| cube.block != 0));
+        assert_eq!(current_seed(), 403);
     }
 }

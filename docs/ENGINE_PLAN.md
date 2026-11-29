@@ -52,23 +52,39 @@ Full feature parity is **days to weeks**, and byte-identical output is impossibl
 P1 done: Lua 5.4.9 is vendored, all five modules execute, and all **145** `g.*`
 functions detected in the Lua sources (including dynamic `g[kind].register`) are
 generated and registered (`native/src/game_bindings_generated.rs`).
-P2 building: raylib 5.5 is vendored and statically linked for Android with hidden
+P2 extended in P6: raylib 5.5 is vendored and statically linked for Android with hidden
 visibility, native_app_glue calls raylib's `android_main`, and a private Rust callback
-drives a window loop that draws placeholder sky/ground and the Lua API version. World
-mesh, textures and the shipped shader are not wired yet.
-P3 building: `native/src/network.rs` implements RakNet magic/ping/pong/open-request,
-Java VarInt/handshake/login for protocols 4/47/340 and Bedrock batch framing;
-`g.worlds.enter` records the selected target. Live socket sessions and reliable frames
-are still pending.
+drives a window loop that draws a generated chunk surface in 3D, localized menus and
+the Lua status/HUD. Greedy meshing, shipped textures/shaders and mob visuals are not
+wired yet.
+P3 extended in P6: `native/src/network.rs` implements RakNet magic/ping/pong,
+Open Connection Request/Reply 1/2, reliable frame sets, Java VarInt/handshake/status
+for protocols 4/47/340 and Bedrock batch framing. `g.worlds.enter` starts a
+non-blocking UDP/TCP probe; the renderer publishes the result as `network_status`
+to Lua. Full login/join and encrypted gameplay packets are still pending.
 P4 building: `native/src/audio.rs` parses `sounds.json`, registers Lua sound
 definitions, computes distance falloff/stereo pan and calls a hidden C bridge into
 raylib `raudio`; OGG/WAV files are read from the APK AssetManager. No live gameplay
 listener updates or music streaming yet.
-P5 building: `native/src/save.rs` implements generic NBT, Anvil region sectors,
+P5 done: `native/src/save.rs` implements generic NBT, Anvil region sectors,
 zlib/gzip chunk payloads (vendored `miniz_oxide` + `adler2`), conversion to/from the
 vendored mc-rs `PopChunk` layout, and `level.json`/`player.json` metadata. Lua
 `g.worlds.register/enter`, `g.world.getBlock/setBlock/getLight/canSeeSky/getBiomeId`
 and `g.runtime.info` now use the save layer, so a local world is editable in the
-recovered API. Live disk persistence from the renderer is still pending.
-Host suite: **18/18** tests pass; both ABIs keep exactly 10 dynamic exports. P6 is
-not started; see `docs/COVERAGE.md`.
+recovered API.
+
+P6 in progress: `localization.rs` plus five clean-room `.lang` tables format the
+visible UI strings; `structures.rs` parses Cuberite's 14 cubesets / 191 pieces and
+decorates generated chunks; `events.rs`, `chat.rs`, `settings.rs`, `ui.rs` and
+`entities.rs` give Lua listeners, chat commands, persisted settings/storage,
+toasts and a minimal mob/entity registry native backends. The renderer keeps the
+Lua VM alive, emits `tick` each frame, draws Main/Worlds/Multiplayer/Settings/World
+menus with keyboard and JNI navigation, persists the chosen locale, and shows the
+latest chat/toast line. World changes and app shutdown emit
+`world_leave`/`world_enter`/`lifecycle_disable`; completed network probes emit
+`network_status`. Full Lua-defined widget/window drawing, mob AI/models, encrypted
+login/join and greedy mesh/shader wiring are still missing. The repaired Java
+launcher compiles all 102 derived sources with the original JNI descriptors.
+Host suite: **41/41** tests pass; both ABIs keep exactly 10 dynamic exports;
+full `tools/build_all.ps1` is green. See `docs/COVERAGE.md` and
+`docs/JAVA_RECOVERY.md`.

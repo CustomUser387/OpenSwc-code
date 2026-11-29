@@ -1,0 +1,15 @@
+# Clean-room French strings, seeded from UI literals observed in the binary.
+ui.settings=Parametres
+ui.settings.advanced=Parametres avances
+ui.video=Video
+ui.controls=Commandes
+ui.general=Informations generales
+ui.add_server=Ajouter un serveur
+ui.language=Langue
+ui.system_language=Langue du systeme
+ui.cancel=Annuler
+ui.edit_world=Modifier le monde
+ui.delete_world=Supprimer le monde
+ui.worlds=Mondes
+ui.play=Jouer
+ui.multiplayer=Multijoueur

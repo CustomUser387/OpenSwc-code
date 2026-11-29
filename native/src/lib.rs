@@ -12,14 +12,21 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 mod audio;
+mod chat;
+mod entities;
+mod events;
 mod game_bindings;
 mod game_bindings_generated;
 mod json;
+mod localization;
+mod settings;
+mod ui;
 #[cfg(target_os = "android")]
 mod renderer;
 mod lua_vm;
 mod network;
 mod save;
+mod structures;
 mod worldgen_bridge;
 
 use std::ffi::c_void;
@@ -75,6 +82,23 @@ unsafe extern "C" fn engine_main() -> c_int {
 static LAST_BACK: AtomicI32 = AtomicI32::new(-1);
 /// Last input action reported by Java.
 static LAST_INPUT_DONE: AtomicI32 = AtomicI32::new(-1);
+/// Queued values consumed once per rendered frame by the native menu.
+static PENDING_BACK: AtomicI32 = AtomicI32::new(-1);
+static PENDING_INPUT: AtomicI32 = AtomicI32::new(-1);
+
+pub(crate) fn take_back_event() -> Option<i32> {
+    match PENDING_BACK.swap(-1, Ordering::SeqCst) {
+        -1 => None,
+        value => Some(value),
+    }
+}
+
+pub(crate) fn take_input_done() -> Option<i32> {
+    match PENDING_INPUT.swap(-1, Ordering::SeqCst) {
+        -1 => None,
+        value => Some(value),
+    }
+}
 
 /// Lua mod API recovered verbatim from the original native image.
 /// Splitting these blobs into modules is tracked in `docs/NIGHTLY_LOG.md`.
@@ -105,6 +129,7 @@ pub extern "C" fn Java_com_lituty_megacraftpe_MainActivity_nativeOnBackPressed(
     mode: jint,
 ) {
     LAST_BACK.store(mode, Ordering::SeqCst);
+    PENDING_BACK.store(mode, Ordering::SeqCst);
 }
 
 #[no_mangle]
@@ -151,6 +176,7 @@ pub extern "C" fn Java_com_lituty_megacraftpe_MainActivity_nativeOnInputDone(
     action: jint,
 ) {
     LAST_INPUT_DONE.store(action, Ordering::SeqCst);
+    PENDING_INPUT.store(action, Ordering::SeqCst);
 }
 
 #[no_mangle]
