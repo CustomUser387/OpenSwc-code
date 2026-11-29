@@ -13,10 +13,14 @@
 
 mod game_bindings;
 mod game_bindings_generated;
+#[cfg(target_os = "android")]
+mod renderer;
 mod lua_vm;
 mod worldgen_bridge;
 
 use std::ffi::c_void;
+#[cfg(target_os = "android")]
+use std::ffi::c_int;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 pub type JNIEnv = *mut c_void;
@@ -38,6 +42,7 @@ extern "C" {
         saved_state: *mut c_void,
         saved_state_size: usize,
     );
+    fn megacraft_set_engine_main(callback: Option<unsafe extern "C" fn() -> c_int>);
 }
 
 #[cfg(target_os = "android")]
@@ -47,7 +52,19 @@ pub extern "C" fn ANativeActivity_onCreate(
     saved_state: *mut c_void,
     saved_state_size: usize,
 ) {
-    unsafe { megacraft_native_activity_on_create(activity, saved_state, saved_state_size) }
+    unsafe {
+        // Install the private Rust callback before native_app_glue spawns the
+        // thread that reaches raylib's main(). `main` itself lives in hidden
+        // C glue, so no extra dynamic symbol is added.
+        megacraft_set_engine_main(Some(engine_main));
+        megacraft_native_activity_on_create(activity, saved_state, saved_state_size)
+    }
+}
+
+/// Engine entry point called by the hidden C `main` symbol.
+#[cfg(target_os = "android")]
+unsafe extern "C" fn engine_main() -> c_int {
+    renderer::run()
 }
 
 /// Last back-press mode reported by Java. -1 means "no event yet".

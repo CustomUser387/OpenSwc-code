@@ -97,6 +97,13 @@
   The five modules now execute together and a plugin can be constructed in a host
   test. `cargo test --release`: **5/5** pass.
 
+- P2 started: vendored raylib 5.5 (`native/vendor/raylib`, 63 files, 10.7 MB) and
+  native_app_glue. `build.rs` compiles both with hidden visibility; the glue's export
+  is renamed and the hidden C `main()` calls a private Rust callback, so the export
+  table remains exactly 10 symbols on both ABIs. `native/src/renderer.rs` opens an
+  Android window, executes the Lua API and draws placeholder sky/ground plus a status
+  line. Both `.so` files and host tests (5/5) pass.
+
 ### Current blockers
 
 1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.

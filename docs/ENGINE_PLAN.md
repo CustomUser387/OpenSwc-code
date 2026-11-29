@@ -52,5 +52,9 @@ Full feature parity is **days to weeks**, and byte-identical output is impossibl
 P1 done as a typed shape surface: Lua 5.4.9 is vendored, all five modules execute, and
 all **136** `g.*` functions detected in the Lua sources are generated and registered
 (`native/src/game_bindings_generated.rs`). Host suite: **5/5** tests pass. Real engine
-behaviour behind those functions is still stubbed. P2–P6 are not started; see
-`docs/COVERAGE.md`.
+behaviour behind those functions is still stubbed.
+P2 is building: raylib 5.5 is vendored and statically linked for Android with hidden
+visibility, native_app_glue calls raylib's `android_main`, and a private Rust callback
+drives a window loop that draws placeholder sky/ground and the Lua API version. Both
+ABIs still expose exactly 10 dynamic symbols. World mesh, textures and the shipped
+shader are not wired yet. P3–P6 are not started; see `docs/COVERAGE.md`.
