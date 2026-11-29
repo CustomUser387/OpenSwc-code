@@ -16,7 +16,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 | World generation | Upstream pin vendored | Compiled | `native/vendor/worldgen` (mc-rs b3430d8) is a path dependency; `worldgen_bridge` tests pass for both ABIs; renderer/save consumer pending |
 | Structures / prefabs | Upstream pins vendored | Data only | Cuberite 7fd3fa5c prefabs staged in `native/vendor/cuberite`; Horizon c9dd1c5 returns HTTP 404; no loader yet |
 | Mobs / gameplay | Upstream pin unavailable | No | Horizon repo deleted/hidden; `HORIZON_MOBS_UPSTREAM.txt` was in the missing ZIP |
-| Networking / LAN | No | No | Java uses `WifiManager.MulticastLock`; native side unknown |
+| Networking / LAN | RakNet + Java bridge identified | Codecs + address selection | `native/src/network.rs` implements RakNet magic/ping/pong/open-request, Java VarInt/handshake/login (protocols 4/47/340) and Bedrock batch framing; `g.worlds.enter` stores the target; live socket session not yet driven from the render loop |
 | Save format | No | No | Not yet investigated |
 | Sound system | `raudio`/miniaudio identified | Library linked | raylib `raudio.c` is compiled for Android; `sounds.json` loader and positional playback not written yet |
 
@@ -32,8 +32,8 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 - `tools/check_lua.py`: 5/5 Lua modules parse under Lua 5.4.9.
 - `tools/gen_game_bindings.py`: regenerates the exhaustive 29-module / 136-function
   native binding list from `native/lua/api_*.lua`.
-- `cargo test --release`: **5/5** host tests pass (Lua VM + generated `g.*` surface +
-  2 worldgen tests).
+- `cargo test --release`: **10/10** host tests pass (Lua VM + generated `g.*` surface,
+  RakNet/Java/batch codecs, 2 worldgen tests).
 
 ## What would move the needle most
 

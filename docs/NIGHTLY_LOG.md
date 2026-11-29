@@ -109,6 +109,12 @@
   1336/1336 assets. String coverage rose to arm64 **2246/25 048 (7.3%)** and armv7
   **2226/29 995 (5.9%)**.
 
+- P3 started: added `native/src/network.rs` with RakNet magic/unconnected ping/pong,
+  open-connection request, connection request, Java VarInt/string/handshake/login
+  (protocols 4, 47, 340), Bedrock batch framing/parsing and target-address parsing.
+  `g.worlds.enter` now stores the selected server; `g.runtime.info()` reports it.
+  Host suite: **10/10** pass.
+
 ### Current blockers
 
 1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.

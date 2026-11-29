@@ -16,6 +16,7 @@ mod game_bindings_generated;
 #[cfg(target_os = "android")]
 mod renderer;
 mod lua_vm;
+mod network;
 mod worldgen_bridge;
 
 use std::ffi::c_void;

@@ -138,6 +138,22 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
             set_string(L, "edition", "pe");
             set_string(L, "lua_api", "1.6.0");
             set_number(L, "build", 403.0);
+            if let Some(target) = crate::network::current_target() {
+                set_string(L, "target", &target.host);
+                set_number(L, "target_port", target.port as f64);
+                set_number(L, "java_protocol", target.protocol as f64);
+            }
+        }
+        "worlds.enter" => {
+            let raw = lua_tolstring(L, 1, ptr::null_mut());
+            if !raw.is_null() {
+                if let Ok(address) = CStr::from_ptr(raw).to_str() {
+                    if let Ok(session) = crate::network::parse_address(address) {
+                        crate::network::set_target(session);
+                    }
+                }
+            }
+            make_handle(L)
         }
         "world.getDimension" => {
             lua_createtable(L, 0, 0);

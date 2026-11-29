@@ -220,6 +220,8 @@ mod tests {
             handle:cancel()
             assert(game.runtime.info().id == "megacraft-pe")
             assert(game.world.getDimension().in_world == false)
+            game.worlds.enter("mc.example.net:25565")
+            assert(game.runtime.info().java_protocol == 340)
             "#,
         )
         .expect("recovered modules execute with native g.* bindings");

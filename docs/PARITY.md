@@ -87,7 +87,7 @@ each session.
 | Dynamic exports, arm64-v8a | **10/10** (9 JNI + `ANativeActivity_onCreate`), no extras |
 | Dynamic exports, armeabi-v7a | **10/10**, no extras |
 | Lua 5.4.9 `luac -p` | **5/5** modules parse |
-| Lua VM host test | **5/5** tests pass; all five modules execute with the generated 136-function `g.*` surface, `API_VERSION = 1.6.0` |
+| Host unit tests | **10/10** pass: Lua VM + 136-function `g.*` surface, RakNet/Java/batch codecs, worldgen |
 | Printable strings, arm64 stub | 2246 of 25 048 (7.3%) after linking raylib; was 301 (0.5%) |
 | Printable strings, armv7 stub | 2226 of 29 995 (5.9%); was 40 (0.1%) |
 

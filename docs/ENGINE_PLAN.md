@@ -57,4 +57,9 @@ P2 is building: raylib 5.5 is vendored and statically linked for Android with hi
 visibility, native_app_glue calls raylib's `android_main`, and a private Rust callback
 drives a window loop that draws placeholder sky/ground and the Lua API version. Both
 ABIs still expose exactly 10 dynamic symbols. World mesh, textures and the shipped
-shader are not wired yet. P3–P6 are not started; see `docs/COVERAGE.md`.
+shader are not wired yet.
+P3 is building: `native/src/network.rs` implements RakNet magic/ping/pong/open-request,
+Java VarInt/handshake/login for protocols 4/47/340 and Bedrock batch framing; all
+codecs have host tests and `g.worlds.enter` records the selected target. Live socket
+sessions, reliable frames and the Java bridge loop are still pending. P4–P6 are not
+started; see `docs/COVERAGE.md`.
