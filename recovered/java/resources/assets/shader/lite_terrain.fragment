@@ -1,0 +1,71 @@
+// One atlas read, smoothly interpolated vertex lighting and fog.
+#if __VERSION__ >= 300
+precision mediump float;
+#define VARYING in
+#define SAMPLE texture
+out vec4 FragColor;
+#define RESULT FragColor
+#else
+precision mediump float;
+#define VARYING varying
+#define SAMPLE texture2D
+#define RESULT gl_FragColor
+#endif
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+VARYING highp vec2 fragTexCoord;
+#else
+VARYING mediump vec2 fragTexCoord;
+#endif
+VARYING mediump float greedyTile;
+VARYING mediump vec4 fragColor;
+VARYING mediump float liteWeather;
+VARYING mediump vec4 terrainFog;
+VARYING vec3 worldPos;
+uniform sampler2D texture0;
+uniform mediump vec4 blockAtlasInfo;
+uniform mediump float rainAmount;
+uniform int translucentPass;
+uniform int lightWaveCount;
+uniform mediump vec4 lightWaveCenters[6];
+uniform mediump vec4 lightWaveColors[6];
+vec3 ApplyLightWaves(vec3 base){
+    for(int i=0;i<6;++i)if(i<lightWaveCount){
+        vec4 source=lightWaveColors[i];
+        float strength=max(max(source.r,source.g),source.b);
+        float dist=length(worldPos-lightWaveCenters[i].xyz);
+        if(lightWaveCenters[i].w<0.0){
+            float falloff=1.0-smoothstep(0.0,-lightWaveCenters[i].w,dist);
+            base=min(vec3(1.0),base+(.15+base*.65)*source.rgb*falloff*falloff);
+            continue;
+        }
+        float edge=abs(dist-lightWaveCenters[i].w);
+        float width=abs(source.a);
+        float shell=1.0-smoothstep(width*.35,width,edge);
+        if(source.a<0.0){
+            base=min(vec3(1.0),base+(.23+base*.8)*source.rgb*shell);
+            continue;
+        }
+        vec3 tint=source.rgb/max(.001,strength);
+        vec3 lit=min(vec3(1.0),base*.5+(.18+base*.55)*tint);
+        base=mix(base,lit,shell*min(.9,strength));
+    }
+    return base;
+}
+
+void main(){
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+    highp vec2 uv=fragTexCoord;
+#else
+    mediump vec2 uv=fragTexCoord;
+#endif
+    if(greedyTile>.5){vec2 cell=vec2(mod(greedyTile-1.0,blockAtlasInfo.z),floor((greedyTile-1.0)/blockAtlasInfo.z));uv=(cell*18.0+1.0+clamp(fract(uv)*16.0,vec2(.5),vec2(15.5)))/blockAtlasInfo.xy;}
+    vec4 c=SAMPLE(texture0,uv)*fragColor;
+#ifndef TERRAIN_SOLID
+    if(c.a<.1)discard;
+#endif
+    if(rainAmount>0.0&&liteWeather>.5)c.rgb=mix(c.rgb,vec3(dot(c.rgb,vec3(.30,.59,.11))*.65),rainAmount*.20);
+    c.rgb=ApplyLightWaves(c.rgb);
+    c.rgb=mix(c.rgb,terrainFog.rgb,terrainFog.a);
+    if(translucentPass==0)c.a=1.0;
+    RESULT=c;
+}

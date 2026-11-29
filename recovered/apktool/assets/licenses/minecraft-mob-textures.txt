@@ -1,0 +1,6 @@
+Minecraft Java Edition1.12.2 original mob textures.
+Copyright Mojang AB / Microsoft.
+Selected PNGs extracted unchanged from the official1.12.2 client:
+https://piston-data.mojang.com/v1/objects/0f275bc1547d01fa5f56ba34bdc87d981ee12daf/client.jar
+Client SHA1:0f275bc1547d01fa5f56ba34bdc87d981ee12daf
+Selection and per-file hashes:VANILLA_MOB_ASSETS_112.json in the source archive.

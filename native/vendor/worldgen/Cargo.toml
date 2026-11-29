@@ -1,0 +1,8 @@
+[package]
+name = "megacraft-worldgen"
+version = "0.4.2"
+edition = "2021"
+description = "Bit-exact Minecraft 1.12.2 overworld generation, vendored from mc-rs b3430d8"
+license = "GPL-3.0-or-later"
+
+[dependencies]

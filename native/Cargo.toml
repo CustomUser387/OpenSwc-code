@@ -1,0 +1,22 @@
+[package]
+name = "megacraftpe"
+version = "0.4.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Open-source reimplementation of the MegaCraft 0.4.2 native bridge"
+
+[lib]
+name = "megacraftpe"
+crate-type = ["cdylib"]
+
+[dependencies]
+megacraft-worldgen = { path = "vendor/worldgen" }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 2
+strip = true
+lto = true
+panic = "abort"

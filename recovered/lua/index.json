@@ -1,0 +1,37 @@
+[
+  {
+    "file": "001d961e_21423aaec5f6.lua",
+    "offset": 1938974,
+    "length": 22294,
+    "sha256_12": "21423aaec5f6",
+    "first_line": "�������lP������xq�-- PocketMine-style conveniences for MegaCraft Lua mods. Loaded only on require."
+  },
+  {
+    "file": "001ded35_c2c272f0ed4c.lua",
+    "offset": 1961269,
+    "length": 20292,
+    "sha256_12": "c2c272f0ed4c",
+    "first_line": "-- Object-oriented content API. Extends the base API; never installs a render loop."
+  },
+  {
+    "file": "001eeb43_87c317b53e79.lua",
+    "offset": 2026307,
+    "length": 13407,
+    "sha256_12": "87c317b53e79",
+    "first_line": "-- Small declarative builders; native widgets/windows handle drawing and gestures."
+  },
+  {
+    "file": "001f1fa3_726dc4ede950.lua",
+    "offset": 2039715,
+    "length": 6189,
+    "sha256_12": "726dc4ede950",
+    "first_line": "-- Thin readable camera/appearance objects; all paths and model animation run natively."
+  },
+  {
+    "file": "001f37d1_9ba806934612.lua",
+    "offset": 2045905,
+    "length": 11912,
+    "sha256_12": "9ba806934612",
+    "first_line": "-- Gameplay adapters for the native MegaCraft API introduced in build 388."
+  }
+]

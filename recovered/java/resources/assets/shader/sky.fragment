@@ -1,0 +1,18 @@
+#version 100
+precision mediump float;
+varying mediump vec3 skyRay;
+varying mediump vec4 fragColor;
+uniform vec3 skyTop;
+uniform vec3 skyBottom;
+uniform vec3 sunDirection;
+uniform float sunset;
+void main() {
+    float elevation = normalize(skyRay).y;
+    float t = smoothstep(0.0, 0.55, elevation);
+    vec3 ray=normalize(skyRay);
+    float horizon=1.0-smoothstep(0.0,0.5,abs(elevation));
+    float facing=pow(max(0.0,dot(ray.xz,(sunDirection.xz/max(length(sunDirection.xz),0.01)))),3.0);
+    vec3 sky=mix(skyBottom,skyTop,t);
+    sky=mix(sky,vec3(1.0,0.32,0.10),sunset*horizon*(0.18+facing*0.62));
+    gl_FragColor=vec4(sky,1.0)*fragColor;
+}

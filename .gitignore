@@ -1,0 +1,14 @@
+# Build outputs
+/build/
+/android/.gradle/
+/android/app/build/
+/android/local.properties
+/native/target/
+/recovered/apktool/build/
+/__pycache__/
+*.pyc
+
+# Verbatim APK extraction contains Mojang 1.12.2 textures that must not be
+# published. Keep only the hash manifest for parity checks.
+/original/*
+!/original/manifest.json

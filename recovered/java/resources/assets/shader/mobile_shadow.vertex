@@ -1,0 +1,33 @@
+attribute vec3 vertexPosition;
+attribute vec2 vertexTexCoord;
+attribute vec2 vertexTexCoord2;
+attribute vec4 vertexColor;
+uniform mat4 mvp,matModel,shadowMatrix;
+uniform vec3 cameraPos;
+uniform mediump vec4 blockAtlasInfo;
+uniform mediump float greedyMetadataVersion;
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+varying highp vec2 fragTexCoord,atlasLocal;
+varying highp vec3 worldPos;
+varying highp vec4 shadowPosition;
+#else
+varying mediump vec2 fragTexCoord,atlasLocal;
+varying mediump vec3 worldPos;
+varying mediump vec4 shadowPosition;
+#endif
+varying mediump vec2 atlasCell;
+varying mediump float greedyTile;
+varying mediump vec4 fragColor,voxelLight;
+void main(){
+    vec4 w=matModel*vec4(vertexPosition,1.);
+    worldPos=w.xyz-cameraPos;fragTexCoord=vertexTexCoord;fragColor=vertexColor;
+    greedyTile=floor(vertexTexCoord2.y/4096.);
+    float tile=greedyTile*greedyMetadataVersion;
+    vec2 pixel=vertexTexCoord*blockAtlasInfo.xy;
+    atlasCell=tile>.5?vec2(mod(tile-1.,blockAtlasInfo.z),floor((tile-1.)/blockAtlasInfo.z)):floor(pixel/18.);
+    atlasLocal=tile>.5?vertexTexCoord:(pixel-atlasCell*18.-1.)/16.;
+    float packedLight = mod(vertexTexCoord2.y,4096.);
+    voxelLight=vec4(vertexTexCoord2.x,mod(packedLight,16.)/15.,mod(floor(packedLight/16.),16.)/15.,floor(packedLight/256.)/15.);
+    shadowPosition=shadowMatrix*vec4(worldPos+cameraPos,1.);
+    gl_Position=mvp * vec4(vertexPosition, 1.0);
+}

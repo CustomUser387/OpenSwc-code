@@ -1,0 +1,19 @@
+[
+  {
+    "name": "mc-rs-b3430d8",
+    "status": "downloaded",
+    "bytes": 1470893,
+    "path": "C:\\Users\\Swc\\Documents\\Проект по умолчанию\\MegaCraft-OpenSource\\upstream\\mc-rs-b3430d8"
+  },
+  {
+    "name": "cuberite-7fd3fa5c",
+    "status": "downloaded",
+    "bytes": 3709003,
+    "path": "C:\\Users\\Swc\\Documents\\Проект по умолчанию\\MegaCraft-OpenSource\\upstream\\cuberite-7fd3fa5c"
+  },
+  {
+    "name": "horizon-c9dd1c5",
+    "status": "unavailable",
+    "reason": "https://github.com/horizon-rust/horizon and codeload return HTTP 404 for pinned commit c9dd1c5d54cbec3b05a2372ad137a4f9c1425d21"
+  }
+]
