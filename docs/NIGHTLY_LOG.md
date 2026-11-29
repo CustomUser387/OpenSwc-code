@@ -104,6 +104,11 @@
   Android window, executes the Lua API and draws placeholder sky/ground plus a status
   line. Both `.so` files and host tests (5/5) pass.
 
+- Full `tools/build_all.ps1` after raylib: **green**. Host 5/5, both libraries,
+  Gradle, exactly 10/10 exports with no extras, 5/5 Lua syntax, signed parity APK,
+  1336/1336 assets. String coverage rose to arm64 **2246/25 048 (7.3%)** and armv7
+  **2226/29 995 (5.9%)**.
+
 ### Current blockers
 
 1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.
