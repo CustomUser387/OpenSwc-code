@@ -49,5 +49,8 @@ Full feature parity is **days to weeks**, and byte-identical output is impossibl
 
 ## Current status
 
-P1 partially done: Lua 5.4.9 is vendored, `api_base.lua` executes and reports `API_VERSION = 1.6.0`;
-the `game` table is still an empty stub. P2–P6 are not started. See `docs/COVERAGE.md`.
+P1 done as a typed shape surface: Lua 5.4.9 is vendored, all five modules execute, and
+all **136** `g.*` functions detected in the Lua sources are generated and registered
+(`native/src/game_bindings_generated.rs`). Host suite: **5/5** tests pass. Real engine
+behaviour behind those functions is still stubbed. P2–P6 are not started; see
+`docs/COVERAGE.md`.

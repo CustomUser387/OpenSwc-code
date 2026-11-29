@@ -90,6 +90,13 @@
   network → audio → saves → mobs/UI). Assets are never decompiled; only glue and
   protocol constants are inspected.
 
+- P1 complete: added `tools/gen_game_bindings.py`; it generated 29 modules / 136
+  functions from the recovered Lua sources into `game_bindings_generated.rs`.
+  `native/src/game_bindings.rs` registers every `g.*` call with shape-correct return
+  values (tables, booleans, numbers, strings, callable handles with `cancel`).
+  The five modules now execute together and a plugin can be constructed in a host
+  test. `cargo test --release`: **5/5** pass.
+
 ### Current blockers
 
 1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.

@@ -11,6 +11,8 @@
 
 #![allow(non_snake_case, non_camel_case_types)]
 
+mod game_bindings;
+mod game_bindings_generated;
 mod lua_vm;
 mod worldgen_bridge;
 

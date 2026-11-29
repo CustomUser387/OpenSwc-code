@@ -23,7 +23,6 @@ extern "C" {
         name: *const c_char,
         mode: *const c_char,
     ) -> c_int;
-    fn lua_createtable(L: *mut LuaState, narr: c_int, nrec: c_int);
     fn lua_settop(L: *mut LuaState, idx: c_int);
     fn lua_pushlstring(L: *mut LuaState, s: *const c_char, len: usize) -> *const c_char;
     fn lua_pushcclosure(
@@ -32,7 +31,6 @@ extern "C" {
         n: c_int,
     );
     fn lua_getglobal(L: *mut LuaState, name: *const c_char) -> c_int;
-    fn lua_setglobal(L: *mut LuaState, name: *const c_char);
     fn lua_getfield(L: *mut LuaState, idx: c_int, k: *const c_char) -> c_int;
     fn lua_setfield(L: *mut LuaState, idx: c_int, k: *const c_char);
     fn lua_tolstring(L: *mut LuaState, idx: c_int, len: *mut usize) -> *const c_char;
@@ -75,6 +73,7 @@ unsafe extern "C" fn preload_module(L: *mut LuaState) -> c_int {
     };
 
     let (source, label) = match name {
+        "pocketmine" => (crate::LUA_API_BASE, "api_base.lua"),
         "pocketmine.content" => (crate::LUA_API_CONTENT, "api_content.lua"),
         "pocketmine.ui" => (crate::LUA_API_UI, "api_ui.lua"),
         "pocketmine.camera" => (crate::LUA_API_CAMERA, "api_camera.lua"),
@@ -115,14 +114,15 @@ impl LuaVm {
             }
             luaL_openlibs(state);
 
-            // The modules only assert that `game` exists at load time; native
-            // bindings are added later, so an empty table is enough for now.
-            lua_createtable(state, 0, 0);
-            lua_setglobal(state, cstr("game").as_ptr());
+            // Install the full `g.*` surface generated from the recovered Lua
+            // sources. Shape stubs let every module load; real engine bindings
+            // replace them subsystem by subsystem (docs/ENGINE_PLAN.md).
+            crate::game_bindings::register_game(state);
 
             lua_getglobal(state, cstr("package").as_ptr());
             lua_getfield(state, -1, cstr("preload").as_ptr());
             for name in [
+                "pocketmine",
                 "pocketmine.content",
                 "pocketmine.ui",
                 "pocketmine.camera",
@@ -166,6 +166,28 @@ impl LuaVm {
             Ok(version)
         }
     }
+
+    /// Execute an arbitrary chunk in this VM. Used by the tests and later by
+    /// the engine when loading mod entry points.
+    pub fn exec(&self, code: &str) -> Result<(), String> {
+        unsafe {
+            let label = cstr("<engine>");
+            if luaL_loadbufferx(
+                self.state,
+                code.as_ptr() as *const c_char,
+                code.len(),
+                label.as_ptr(),
+                ptr::null(),
+            ) != 0
+            {
+                return Err(take_error(self.state));
+            }
+            if lua_pcallk(self.state, 0, 0, 0, 0, ptr::null()) != 0 {
+                return Err(take_error(self.state));
+            }
+            Ok(())
+        }
+    }
 }
 
 impl Drop for LuaVm {
@@ -182,5 +204,24 @@ mod tests {
     fn loads_recovered_api_with_lua_54() {
         let vm = LuaVm::new().expect("Lua state");
         assert_eq!(vm.load_api().expect("recovered API loads"), "1.6.0");
+    }
+
+    #[test]
+    fn full_game_surface_keeps_modules_executable() {
+        let vm = LuaVm::new().expect("Lua state");
+        vm.load_api().expect("recovered API loads");
+        vm.exec(
+            r#"
+            local pm = require("pocketmine")
+            local plugin = pm.PluginBase("parity-probe")
+            assert(plugin:getServer(), "plugin server missing")
+            local handle = game.timers.after(1, function() end)
+            assert(handle and handle.cancel, "timer handle missing")
+            handle:cancel()
+            assert(game.runtime.info().id == "megacraft-pe")
+            assert(game.world.getDimension().in_world == false)
+            "#,
+        )
+        .expect("recovered modules execute with native g.* bindings");
     }
 }

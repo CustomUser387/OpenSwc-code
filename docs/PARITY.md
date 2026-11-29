@@ -87,7 +87,7 @@ each session.
 | Dynamic exports, arm64-v8a | **10/10** (9 JNI + `ANativeActivity_onCreate`), no extras |
 | Dynamic exports, armeabi-v7a | **10/10**, no extras |
 | Lua 5.4.9 `luac -p` | **5/5** modules parse |
-| Lua VM host test | **3/3** tests pass; `api_base.lua` executes and reports `API_VERSION = 1.6.0` |
+| Lua VM host test | **5/5** tests pass; all five modules execute with the generated 136-function `g.*` surface, `API_VERSION = 1.6.0` |
 | Printable strings, arm64 stub | 1326 of 25 048 (4.6%) after retaining Lua source; was 301 (0.5%) |
 | Printable strings, armv7 stub | 1066 of 29 995 (3.5%); was 40 (0.1%) |
 

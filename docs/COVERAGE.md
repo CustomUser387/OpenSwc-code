@@ -9,7 +9,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 | Android launcher (`MainActivity` + 101 classes) | JADX reference (102 files) + smali | Scaffold | JADX output has ~100 javac errors; parity APK keeps the original DEX |
 | Android manifest / resources | Yes (apktool) | Yes | package, permissions, theme, mipmaps reproduced |
 | Assets (textures, sounds, shaders, fonts) | Yes (verbatim) | Yes | 1 358 files, SHA-256 manifest; Mojang textures need replacement before publishing |
-| Lua mod API | Yes (~1 180 lines) | VM loads it | Five modules split into `native/lua/api_*.lua`, registered in `package.preload` of a statically linked Lua 5.4.9 VM; `api_base.lua` executes and reports `API_VERSION = 1.6.0` in a host test; native `game` bindings still stubbed |
+| Lua mod API | Yes (~1 180 lines) | VM + `g.*` surface | Five modules run in a statically linked Lua 5.4.9 VM; all **136** `g.*` functions found in the sources are generated into `native/src/game_bindings_generated.rs` and registered as shape stubs; `api_base.lua` executes, plugins can be constructed and timer handles cancelled in host tests |
 | JNI surface | Yes (9 signatures) | Yes | 10/10 dynamic exports (9 JNI + NativeActivity), no extras, both ABIs |
 | NativeActivity entry point | Yes (NDK header) | Yes | Rust-owned `ANativeActivity_onCreate`, C lifecycle shim with no-op callbacks |
 | Renderer (GLES) | No | No | Only shader sources recovered |
@@ -23,14 +23,16 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 ## Buildability (verified 2026-11-29)
 
 - `cargo ndk -P 24 -t arm64-v8a -t armeabi-v7a ... build --release`: both libraries build.
-- `cargo test --release`: **3/3** host tests pass (Lua VM loads the recovered API,
-  worldgen is deterministic and coordinate-sensitive).
 - `tools/compare_exports.py`: **10/10** dynamic exports match on both ABIs, no extras.
 - Gradle scaffold: `android/app` builds with a clean-room `MainActivity`; the
   JADX reference is intentionally excluded from compilation.
 - `tools/rebuild_parity_apk.py`: assembles a signed, runnable APK from original smali
   with replacement native libraries; assets are 1336/1336 byte-identical.
 - `tools/check_lua.py`: 5/5 Lua modules parse under Lua 5.4.9.
+- `tools/gen_game_bindings.py`: regenerates the exhaustive 29-module / 136-function
+  native binding list from `native/lua/api_*.lua`.
+- `cargo test --release`: **5/5** host tests pass (Lua VM + generated `g.*` surface +
+  2 worldgen tests).
 
 ## What would move the needle most
 

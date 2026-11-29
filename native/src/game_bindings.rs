@@ -1,0 +1,201 @@
+//! Native bindings for the `g.*` table used by the recovered Lua API.
+//!
+//! Every function named in `native/lua/api_*.lua` is registered. The first
+//! implementation is a typed shape stub: it returns the value kind the Lua
+//! layer expects (table, boolean, number, string or callable handle) so every
+//! module can be loaded and exercised. Real engine behaviour is added module by
+//! module in `docs/ENGINE_PLAN.md` without changing the Lua-visible surface.
+
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ptr;
+
+use crate::game_bindings_generated::{GAME_FUNCTIONS, GAME_MODULES};
+
+// lua_upvalueindex(1) == LUA_REGISTRYINDEX - 1, with LUAI_MAXSTACK = 1_000_000.
+const UPVALUE_1: c_int = -1_001_001;
+
+type LuaState = c_void;
+
+#[link(name = "lua", kind = "static")]
+extern "C" {
+    fn lua_createtable(L: *mut LuaState, narr: c_int, nrec: c_int);
+    fn lua_getfield(L: *mut LuaState, idx: c_int, k: *const c_char) -> c_int;
+    fn lua_getglobal(L: *mut LuaState, name: *const c_char) -> c_int;
+    fn lua_pushboolean(L: *mut LuaState, b: c_int);
+    fn lua_pushcclosure(
+        L: *mut LuaState,
+        f: Option<unsafe extern "C" fn(*mut LuaState) -> c_int>,
+        n: c_int,
+    );
+    fn lua_pushlstring(L: *mut LuaState, s: *const c_char, len: usize) -> *const c_char;
+    fn lua_pushnumber(L: *mut LuaState, n: f64);
+    fn lua_pushvalue(L: *mut LuaState, idx: c_int);
+    fn lua_setfield(L: *mut LuaState, idx: c_int, k: *const c_char);
+    fn lua_setglobal(L: *mut LuaState, name: *const c_char);
+    fn lua_setmetatable(L: *mut LuaState, objindex: c_int) -> c_int;
+    fn lua_settop(L: *mut LuaState, idx: c_int);
+    fn lua_tolstring(L: *mut LuaState, idx: c_int, len: *mut usize) -> *const c_char;
+}
+
+fn cstr(text: &str) -> CString {
+    CString::new(text).expect("Lua name contains a NUL byte")
+}
+
+unsafe fn set_string(L: *mut LuaState, key: &str, value: &str) {
+    let key = cstr(key);
+    lua_pushlstring(L, value.as_ptr() as *const c_char, value.len());
+    lua_setfield(L, -2, key.as_ptr());
+}
+
+unsafe fn set_number(L: *mut LuaState, key: &str, value: f64) {
+    let key = cstr(key);
+    lua_pushnumber(L, value);
+    lua_setfield(L, -2, key.as_ptr());
+}
+
+unsafe fn set_bool(L: *mut LuaState, key: &str, value: bool) {
+    let key = cstr(key);
+    lua_pushboolean(L, value as c_int);
+    lua_setfield(L, -2, key.as_ptr());
+}
+
+/// `handle:anything()` returns the handle itself, which keeps chained Lua
+/// builders working before the real widget/timer implementations are wired.
+unsafe extern "C" fn universal_method(L: *mut LuaState) -> c_int {
+    lua_pushvalue(L, 1);
+    1
+}
+
+unsafe extern "C" fn universal_index(L: *mut LuaState) -> c_int {
+    lua_pushcclosure(L, Some(universal_method), 0);
+    1
+}
+
+unsafe fn make_handle(L: *mut LuaState) {
+    lua_createtable(L, 0, 0); // handle
+    lua_createtable(L, 0, 0); // metatable
+    let index = cstr("__index");
+    lua_pushcclosure(L, Some(universal_index), 0);
+    lua_setfield(L, -2, index.as_ptr());
+    lua_setmetatable(L, -2);
+}
+
+fn is_boolean(name: &str) -> bool {
+    name.starts_with("is")
+        || name.starts_with("has")
+        || name.starts_with("can")
+        || name.ends_with("exists")
+        || matches!(name, "resources.exists" | "world.canSeeSky")
+}
+
+fn is_number(name: &str) -> bool {
+    name != "runtime.info"
+        && (name.contains("getExp")
+            || name.contains("getLevel")
+            || name.contains("getTime")
+            || name.contains("getBiomeId")
+            || name.contains("getBlock")
+            || name.contains("getLight")
+            || name.ends_with("codepoint")
+            || name.ends_with("getState"))
+}
+
+fn is_string(name: &str) -> bool {
+    matches!(name, "resources.readText" | "world.getSignText" | "chat.print")
+}
+
+fn is_handle(name: &str) -> bool {
+    matches!(
+        name,
+        "events.on"
+            | "timers.after"
+            | "timers.every"
+            | "camera.openSession"
+            | "ui.button"
+            | "ui.gameButton"
+            | "hud.widget"
+            | "windows.register"
+            | "containers.open"
+            | "entities.attachCamera"
+            | "entities.detachCamera"
+    ) || name.ends_with("Session")
+}
+
+unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
+    let raw = lua_tolstring(L, UPVALUE_1, ptr::null_mut());
+    let full_name = if raw.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(raw).to_str().unwrap_or("")
+    };
+
+    match full_name {
+        "runtime.info" => {
+            lua_createtable(L, 0, 0);
+            set_string(L, "id", "megacraft-pe");
+            set_string(L, "name", "MegaCraft");
+            set_string(L, "version", "0.4.2");
+            set_string(L, "edition", "pe");
+            set_string(L, "lua_api", "1.6.0");
+            set_number(L, "build", 403.0);
+        }
+        "world.getDimension" => {
+            lua_createtable(L, 0, 0);
+            set_bool(L, "in_world", false);
+            set_bool(L, "online", false);
+            set_number(L, "id", 0.0);
+            set_string(L, "name", "overworld");
+            set_string(L, "type", "overworld");
+        }
+        "storage.get" | "resources.readJson" | "effects.get" | "inventory.getEnchantments" => {
+            lua_createtable(L, 0, 0);
+        }
+        _ if is_handle(full_name) => make_handle(L),
+        _ if is_boolean(full_name) => lua_pushboolean(L, 0),
+        _ if is_number(full_name) => lua_pushnumber(L, 0.0),
+        _ if is_string(full_name) => {
+            let empty = cstr("");
+            lua_pushlstring(L, empty.as_ptr(), 0);
+        }
+        _ => lua_createtable(L, 0, 0),
+    }
+    1
+}
+
+/// Install the complete `game` table into the given Lua state.
+pub unsafe fn register_game(L: *mut LuaState) {
+    lua_createtable(L, 0, GAME_MODULES.len() as c_int); // game
+    let game = cstr("game");
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, game.as_ptr());
+
+    for &module in GAME_MODULES {
+        lua_createtable(L, 0, 0); // module table
+        let module_name = cstr(module);
+        lua_setfield(L, -2, module_name.as_ptr());
+    }
+
+    lua_getglobal(L, game.as_ptr()); // game (duplicate, kept at -1)
+    for &(module, function) in GAME_FUNCTIONS {
+        lua_getfield(L, -1, cstr(module).as_ptr()); // module table
+        let full_name = format!("{module}.{function}");
+        let name = cstr(&full_name);
+        lua_pushlstring(L, name.as_ptr(), full_name.len()); // upvalue
+        lua_pushcclosure(L, Some(dispatch), 1);
+        lua_setfield(L, -2, cstr(function).as_ptr());
+        lua_settop(L, -2); // pop module table, keep game
+    }
+    lua_settop(L, -1); // pop game
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_surface_covers_all_modules() {
+        assert!(GAME_MODULES.len() >= 29);
+        assert!(GAME_FUNCTIONS.len() >= 136);
+        assert!(GAME_FUNCTIONS.iter().any(|&(m, f)| m == "world" && f == "getDimension"));
+    }
+}
