@@ -17,8 +17,8 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 | Structures / prefabs | Upstream pins vendored | Data only | Cuberite 7fd3fa5c prefabs staged in `native/vendor/cuberite`; Horizon c9dd1c5 returns HTTP 404; no loader yet |
 | Mobs / gameplay | Upstream pin unavailable | No | Horizon repo deleted/hidden; `HORIZON_MOBS_UPSTREAM.txt` was in the missing ZIP |
 | Networking / LAN | RakNet + Java bridge identified | Codecs + address selection | `native/src/network.rs` implements RakNet magic/ping/pong/open-request, Java VarInt/handshake/login (protocols 4/47/340) and Bedrock batch framing; `g.worlds.enter` stores the target; live socket session not yet driven from the render loop |
-| Save format | No | No | Not yet investigated |
-| Sound system | `raudio`/miniaudio identified | Loader + playback | `native/src/audio.rs` parses `sounds.json`, registers Lua `SoundDefinition`s and applies distance/pan; hidden `native/src/audio_bridge.c` loads OGG/WAV from `assets/sound/**` via `AAssetManager` and calls raylib; 13 host tests pass |
+| Save format | Anvil/NBT identified from strings and Cuberite tools | NBT + region + JSON | `native/src/save.rs` parses/writes generic NBT, reads/writes 4 KiB Anvil region sectors with zlib/gzip, preserves unknown MegaCraft NBT tags, converts generated chunks to/from mc-rs `PopChunk`, and saves `level.json`/`player.json`; Lua world bindings use the in-memory chunk |
+| Sound system | `raudio`/miniaudio identified | Loader + playback | `native/src/audio.rs` parses `sounds.json`, registers Lua `SoundDefinition`s and applies distance/pan; hidden `native/src/audio_bridge.c` loads OGG/WAV from `assets/sound/**` via `AAssetManager` and calls raylib; host suite now 18/18 |
 
 ## Buildability (verified 2026-11-29)
 
@@ -32,8 +32,9 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 - `tools/check_lua.py`: 5/5 Lua modules parse under Lua 5.4.9.
 - `tools/gen_game_bindings.py`: regenerates the exhaustive 32-module / 145-function
   native binding list from `native/lua/api_*.lua`, including dynamic `register` calls.
-- `cargo test --release`: **13/13** host tests pass (Lua VM + generated `g.*` surface,
-  RakNet/Java/batch codecs, sounds.json/positional audio, 2 worldgen tests).
+- `cargo test --release`: **18/18** host tests pass (Lua VM + generated `g.*` surface,
+  RakNet/Java/batch codecs, sounds.json/positional audio, NBT/Anvil/JSON save layer,
+  2 worldgen tests).
 
 ## What would move the needle most
 

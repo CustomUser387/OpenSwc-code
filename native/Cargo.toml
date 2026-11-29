@@ -11,6 +11,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 megacraft-worldgen = { path = "vendor/worldgen" }
+miniz_oxide = { path = "vendor/miniz_oxide" }
+
+# Vendored so reproducible builds never need crates.io.
+[patch.crates-io]
+adler2 = { path = "vendor/adler2" }
 
 [build-dependencies]
 cc = "1"

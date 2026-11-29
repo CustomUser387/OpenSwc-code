@@ -64,5 +64,11 @@ P4 building: `native/src/audio.rs` parses `sounds.json`, registers Lua sound
 definitions, computes distance falloff/stereo pan and calls a hidden C bridge into
 raylib `raudio`; OGG/WAV files are read from the APK AssetManager. No live gameplay
 listener updates or music streaming yet.
-Host suite: **13/13** tests pass; both ABIs keep exactly 10 dynamic exports. P5–P6 are
+P5 building: `native/src/save.rs` implements generic NBT, Anvil region sectors,
+zlib/gzip chunk payloads (vendored `miniz_oxide` + `adler2`), conversion to/from the
+vendored mc-rs `PopChunk` layout, and `level.json`/`player.json` metadata. Lua
+`g.worlds.register/enter`, `g.world.getBlock/setBlock/getLight/canSeeSky/getBiomeId`
+and `g.runtime.info` now use the save layer, so a local world is editable in the
+recovered API. Live disk persistence from the renderer is still pending.
+Host suite: **18/18** tests pass; both ABIs keep exactly 10 dynamic exports. P6 is
 not started; see `docs/COVERAGE.md`.

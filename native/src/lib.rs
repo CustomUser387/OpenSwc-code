@@ -14,10 +14,12 @@
 mod audio;
 mod game_bindings;
 mod game_bindings_generated;
+mod json;
 #[cfg(target_os = "android")]
 mod renderer;
 mod lua_vm;
 mod network;
+mod save;
 mod worldgen_bridge;
 
 use std::ffi::c_void;

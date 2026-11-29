@@ -227,6 +227,16 @@ mod tests {
             assert(game.audio.play(sound,{volume=0.75,position={x=4,y=0,z=0}}) == true)
             assert(game.audio.play("sound/step/stone1.wav") == true)
             assert(game.audio.stop(sound) == true)
+            local world = game.worlds.register{id="flat_test",name="Flat Test",seed=403,generator="flat"}
+            assert(world == "flat_test")
+            assert(game.world.getDimension().in_world == true)
+            assert(game.runtime.info().world == "flat_test")
+            local before = game.world.getBlock({x=0,y=70,z=0})
+            assert(before and type(before.id) == "number")
+            assert(game.world.setBlock({x=0,y=70,z=0},1,0) == true)
+            local edited = game.world.getBlock({x=0,y=70,z=0})
+            assert(edited.id == 1 and edited.data == 0)
+            assert(type(game.world.getLight({x=0,y=70,z=0})) == "number")
             "#,
         )
         .expect("recovered modules execute with native g.* bindings");

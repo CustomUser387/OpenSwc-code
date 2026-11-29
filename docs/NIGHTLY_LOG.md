@@ -123,12 +123,18 @@
   functions. Host suite: **13/13** pass; both Android libraries build and keep exactly
   10 dynamic exports.
 
+- P5 started: added `native/src/save.rs` with generic NBT, 4 KiB Anvil region
+  sectors, zlib/gzip payloads via vendored `miniz_oxide`/`adler2`, generated-chunk
+  conversion, `level.json`/`player.json` metadata, and Lua bindings for local
+  world registration, block read/write, light/biome queries and world dimension.
+  Host suite: **18/18** pass; both Android libraries build with exactly 10 exports.
+
 ### Current blockers
 
 1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.
 2. Mojang 1.12.2 textures must not be published.
-3. Renderer, mobs, networking, save format and the Lua VM bridge still live only in
-   the original `.so`.
+3. Renderer mesh/shader wiring, mobs, live socket sessions and the remaining Lua
+   gameplay bindings still live only in the original `.so`.
 
 ### Next actions
 

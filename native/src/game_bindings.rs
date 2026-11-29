@@ -116,6 +116,23 @@ unsafe fn table_position(L: *mut LuaState, idx: c_int, key: &str) -> Option<[f32
     Some([x, y, z])
 }
 
+unsafe fn lua_block_position(L: *mut LuaState, idx: c_int) -> Option<(i32, i32, i32)> {
+    if lua_type(L, idx) != LUA_TTABLE {
+        return None;
+    }
+    Some((
+        table_number(L, idx, "x").unwrap_or(0.0).floor() as i32,
+        table_number(L, idx, "y").unwrap_or(0.0).floor() as i32,
+        table_number(L, idx, "z").unwrap_or(0.0).floor() as i32,
+    ))
+}
+
+fn lock_world() -> std::sync::MutexGuard<'static, crate::save::WorldChunk> {
+    crate::save::world()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// `handle:anything()` returns the handle itself, which keeps chained Lua
 /// builders working before the real widget/timer implementations are wired.
 unsafe extern "C" fn universal_method(L: *mut LuaState) -> c_int {
@@ -195,22 +212,60 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
             set_string(L, "edition", "pe");
             set_string(L, "lua_api", "1.6.0");
             set_number(L, "build", 403.0);
+            let local_world = crate::save::active_world();
+            set_bool(L, "in_world", local_world.is_some() || crate::network::current_target().is_some());
+            if let Some(ref id) = local_world {
+                set_string(L, "world", id);
+            }
+            if let Some(seed) = crate::save::metadata()
+                .lock()
+                .ok()
+                .and_then(|meta| meta.get("seed").and_then(crate::json::Json::as_f64))
+            {
+                set_number(L, "seed", seed);
+            }
             if let Some(target) = crate::network::current_target() {
                 set_string(L, "target", &target.host);
                 set_number(L, "target_port", target.port as f64);
                 set_number(L, "java_protocol", target.protocol as f64);
             }
         }
+        "worlds.register" => {
+            let id = table_string(L, 1, "id")
+                .or_else(|| table_string(L, 1, "name"))
+                .unwrap_or_else(|| "local_world".to_owned());
+            let name = table_string(L, 1, "name").unwrap_or_else(|| id.clone());
+            let seed = table_number(L, 1, "seed").unwrap_or(403.0) as i64;
+            crate::save::activate_world(&id);
+            if let Ok(mut meta) = crate::save::metadata().lock() {
+                meta.set("name", crate::json::Json::String(name));
+                meta.set("seed", crate::json::Json::Number(seed as f64));
+                if let Some(generator) = table_string(L, 1, "generator") {
+                    meta.set("generator", crate::json::Json::String(generator));
+                }
+            }
+            let bytes = id.as_bytes();
+            lua_pushlstring(L, bytes.as_ptr() as *const c_char, bytes.len());
+        }
         "worlds.enter" => {
             let raw = lua_tolstring(L, 1, ptr::null_mut());
+            let mut local_id = None;
             if !raw.is_null() {
                 if let Ok(address) = CStr::from_ptr(raw).to_str() {
                     if let Ok(session) = crate::network::parse_address(address) {
                         crate::network::set_target(session);
+                    } else {
+                        local_id = Some(address.to_owned());
+                        crate::save::activate_world(address);
                     }
                 }
             }
-            make_handle(L)
+            if let Some(id) = local_id {
+                let bytes = id.as_bytes();
+                lua_pushlstring(L, bytes.as_ptr() as *const c_char, bytes.len());
+            } else {
+                make_handle(L)
+            }
         }
         "audio.register" => {
             let id = table_string(L, 1, "id")
@@ -251,12 +306,71 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
             lua_pushboolean(L, ok as c_int);
         }
         "world.getDimension" => {
+            let online = crate::network::current_target().is_some();
+            let local = crate::save::active_world();
             lua_createtable(L, 0, 0);
-            set_bool(L, "in_world", false);
-            set_bool(L, "online", false);
+            set_bool(L, "in_world", online || local.is_some());
+            set_bool(L, "online", online);
             set_number(L, "id", 0.0);
-            set_string(L, "name", "overworld");
+            set_string(L, "name", local.as_deref().unwrap_or("overworld"));
             set_string(L, "type", "overworld");
+        }
+        "world.getBlock" => {
+            if let Some((x, y, z)) = lua_block_position(L, 1) {
+                let (id, data) = lock_world().block_parts(x, y, z);
+                lua_createtable(L, 0, 0);
+                set_number(L, "id", id as f64);
+                set_number(L, "data", data as f64);
+                set_bool(L, "loaded", true);
+                set_number(L, "x", x as f64);
+                set_number(L, "y", y as f64);
+                set_number(L, "z", z as f64);
+            } else {
+                lua_createtable(L, 0, 0);
+            }
+        }
+        "world.setBlock" => {
+            let mut ok = false;
+            if let Some((x, y, z)) = lua_block_position(L, 1) {
+                let id = if lua_type(L, 2) == LUA_TTABLE {
+                    table_number(L, 2, "id").unwrap_or(0.0)
+                } else if lua_type(L, 2) == LUA_TNUMBER {
+                    lua_tonumberx(L, 2, ptr::null_mut())
+                } else {
+                    0.0
+                } as u16;
+                let damage = if lua_type(L, 3) == LUA_TNUMBER {
+                    lua_tonumberx(L, 3, ptr::null_mut()) as u16
+                } else {
+                    0
+                };
+                lock_world().set_block_parts(x, y, z, id, damage);
+                ok = true;
+            }
+            lua_pushboolean(L, ok as c_int);
+        }
+        "world.getLight" | "world.canSeeSky" => {
+            let value = lua_block_position(L, 1)
+                .map(|(x, y, z)| {
+                    let world = lock_world();
+                    let index = crate::save::block_index(x, y, z);
+                    world.sky_light.get(index).copied().unwrap_or(0)
+                })
+                .unwrap_or(0);
+            if full_name == "world.canSeeSky" {
+                lua_pushboolean(L, (value >= 15) as c_int);
+            } else {
+                lua_pushnumber(L, value as f64);
+            }
+        }
+        "world.getBiomeId" => {
+            let id = lua_block_position(L, 1)
+                .map(|(x, _, z)| {
+                    let world = lock_world();
+                    world.biomes[((z & 15) * 16 + (x & 15)) as usize]
+                })
+                .unwrap_or(0);
+            lua_pushnumber(L, id as f64);
         }
         "storage.get" | "resources.readJson" | "effects.get" | "inventory.getEnchantments" => {
             lua_createtable(L, 0, 0);
