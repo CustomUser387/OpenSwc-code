@@ -110,3 +110,7 @@ Behavioural parity is the realistic target. See `docs/PARITY.md`.
 The APK ships Minecraft Java Edition 1.12.2 mob textures taken unchanged from the official client.
 Those are Mojang/Microsoft copyrighted assets and are **not** covered by the project's own license.
 They must be replaced or removed before the repository is published. See `docs/THIRD_PARTY_NOTICES.md`.
+`original/`, `recovered/apktool/assets/`, `recovered/apktool/lib/`, `recovered/apktool/original/`
+and `recovered/java/resources/` are excluded from git by `.gitignore`; they stay on disk
+for local parity builds and can be regenerated from the private APK with
+`tools/extract_apk.py` + apktool.
