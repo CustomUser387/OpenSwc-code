@@ -1,8 +1,0 @@
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-uniform mediump float probeValue;
-uniform int packedDepth;
-void main(){vec2 v=fract(probeValue*vec2(1.,255.));v.x-=v.y/255.;gl_FragColor=packedDepth!=0?vec4(v,0.,1.):vec4(1.);}

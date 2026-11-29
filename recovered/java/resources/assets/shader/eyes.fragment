@@ -1,4 +1,0 @@
-precision mediump float;
-varying mediump vec2 fragTexCoord;
-uniform sampler2D texture0;
-void main(){vec4 texel=texture2D(texture0,fragTexCoord);if(texel.a<.01||max(texel.r,max(texel.g,texel.b))<.01)discard;gl_FragColor=vec4(texel.rgb,texel.a);}

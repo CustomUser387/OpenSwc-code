@@ -1,5 +1,0 @@
-attribute vec3 vertexPosition;
-attribute vec2 vertexTexCoord;
-uniform mediump float probeValue;
-varying mediump vec2 probeUV;
-void main(){probeUV=vertexTexCoord;gl_Position=vec4(vertexPosition.xy,probeValue*2.-1.,1.);}

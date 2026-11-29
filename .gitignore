@@ -12,3 +12,11 @@
 # published. Keep only the hash manifest for parity checks.
 /original/*
 !/original/manifest.json
+
+# apktool/JADX output is regenerated from the local APK. It duplicates the
+# same non-redistributable assets and the original proprietary .so binaries,
+# so only the smali, Java reference and Lua blobs are tracked.
+/recovered/apktool/assets/
+/recovered/apktool/lib/
+/recovered/apktool/original/
+/recovered/java/resources/
