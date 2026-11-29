@@ -1,0 +1,53 @@
+# Engine restoration plan
+
+## What the binary actually is
+
+Printable strings in `original/lib/*/libmegacraftpe.so` identify the stack precisely:
+
+| Subsystem | Evidence from the native binary | Consequence |
+|---|---|---|
+| Renderer | `Initializing raylib %s`, `RLGL: Default OpenGL state initialized successfully`, `rlgl`, `rmodels`, `rcore`, `Raylib Window` | The renderer is **raylib + rlgl**, not a proprietary engine. Reimplement with the same open-source library and the shipped `assets/shader/*.glsl`. |
+| Audio | `Backend: miniaudio`, `raudio`, `OpenSL|ES`, `libOpenSLES.so`, `STREAM: ... audio buffer` | raylib's `raudio` on Android. Reuse raylib/miniaudio; no need to reverse-engineer sound mixing. |
+| Network | `RakNet`, `MCPE`, `19132`, `LAN RakNet magic`, `Incompatible RakNet version`, `createProtocol015Login`, `Could not reassemble a reliable packet`, `25565`, `Logging in to Java server...`, `Java packet length`, `Java340 chunk packet length`, `Unsupported Java protocol` | Bedrock transport (RakNet) **plus a Java Edition bridge** (0.15 / 1.1.5 / 1.7.3 / 1.8.8 / 1.12.2). Both are documented protocols with existing open-source implementations. |
+| Worldgen | `Anvil: supported numeric sections from Java1.8-1.12.2 only` + license files | `mc-rs` already vendored; save format is Anvil/NBT. |
+| Scripting | `API_VERSION = 1.6.0`, ~1 180 lines in `native/lua/api_*.lua`, `g.world.*`, `g.events.on` | Lua 5.4 VM already runs the recovered API. The remaining work is the **native `g.*` binding layer**, not decompiling Lua. |
+| Account/community | `/auth/login`, `/auth/register`, `/auth/captcha`, `/comments` | HTTP endpoints; only request shapes need recovery, not the whole engine. |
+
+## Policy
+
+1. **Do not decompile assets.** Sounds, textures, fonts and models are data. Keep them
+   byte-identical locally for parity, but never publish Mojang 1.12.2 mob assets.
+2. **Do not try to decompile the whole `.so`.** IDA is used only for small glue functions,
+   protocol constants and error strings. A stripped C++ engine cannot be turned into a
+   compilable tree this way.
+3. **Reimplement technical subsystems clean-room** against the exact API/protocol strings
+   recovered from the binary. "1:1" means wire-compatible and API-compatible, not the
+   same machine code.
+4. **No original binary in git.** The original `.so` and decoded APK assets stay local
+   (see `.gitignore`), so the repository contains only source we can license and build.
+
+## Priority order
+
+| Phase | Deliverable | Source of truth | Open-source base | Rough time |
+|---|---|---|---|---|
+| P1 | Native `g.*` bindings for the recovered Lua modules | `native/lua/api_*.lua` call sites | Rust FFI into the Lua VM | 1–2 h for typed stubs, more for full behaviour |
+| P2 | Renderer: draw a world chunk with the shipped shaders | `assets/shader/render_lights.glsl`, `rlgl` strings | raylib 5.x/6.x (zlib), vendored and hidden-linked | 2–4 h for a vertical slice |
+| P3 | Network: RakNet ping/login, batch packets, Java bridge skeleton | RakNet handshake strings, `25565`, `createProtocol015Login` | `rust-raknet` / `raknet-rust` (Apache-2.0 / MIT) + documented MCPE & Java protocol | 3–6 h |
+| P4 | Audio: `sounds.json` loader + positional playback | `/sounds.json`, `sound/` paths, `raudio` | raylib `raudio` / miniaudio | 2–4 h |
+| P5 | Saves: Anvil chunk read/write + `level.json`/`player.json` | `/level.dat`, `/region/`, `/world-` | existing NBT/Anvil crates, mc-rs | 2–4 h |
+| P6 | Mobs, structures, UI screens, localization | Horizon/Cuberite prefabs, UI strings | Cuberite prefabs (Apache-2.0); Horizon commit is 404, so rewrite needed | days |
+
+**Playable vertical slice** (P1 + P2 + minimal P3): roughly **6–10 hours** of focused work.
+Full feature parity is **days to weeks**, and byte-identical output is impossible.
+
+## Verification at each phase
+
+- `cargo test --release` (Lua API loads, worldgen deterministic, protocol unit tests).
+- `tools/compare_exports.py` — must stay at exactly 10 dynamic exports per ABI.
+- `tools/build_all.ps1` — both `.so` files, Gradle APK, parity APK, asset hashes, Lua checks.
+- On-device/emulator run with a fixed seed for visual and network behaviour comparison.
+
+## Current status
+
+P1 partially done: Lua 5.4.9 is vendored, `api_base.lua` executes and reports `API_VERSION = 1.6.0`;
+the `game` table is still an empty stub. P2–P6 are not started. See `docs/COVERAGE.md`.

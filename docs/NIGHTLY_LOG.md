@@ -83,6 +83,13 @@
   Gradle APK, 10/10 exports with no extras, 5/5 Lua syntax checks, signed parity APK,
   1336/1336 assets, string metric unchanged (hidden Lua symbols add no exports).
 
+- Analysed native strings for the technical stack: the client uses **raylib/rlgl**
+  (renderer), **raudio/miniaudio/OpenSL|ES** (sound), **RakNet + a Java Edition bridge**
+  (0.15/1.1.5/1.7.3/1.8.8/1.12.2), **mc-rs** worldgen and **Lua 5.4.9**. Added
+  `docs/ENGINE_PLAN.md` with a clean-room priority order (Lua bindings → renderer →
+  network → audio → saves → mobs/UI). Assets are never decompiled; only glue and
+  protocol constants are inspected.
+
 ### Current blockers
 
 1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.
