@@ -16,6 +16,14 @@ OUT = os.path.join(ROOT, "native", "src", "game_bindings_generated.rs")
 
 CALL = re.compile(r"\bg\.([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)")
 
+# api_content.lua registers definitions through `g[kind].register(data)`, so the
+# simple `g.<module>.<function>` regex cannot see these call sites. Keep the
+# dynamic content kinds in sync with the two `ipairs({...})` tables there.
+DYNAMIC_REGISTER_MODULES = (
+    "items", "blocks", "armor", "models", "animations", "textureAnimations",
+    "entities", "particles", "audio", "shaders", "recipes", "fonts",
+)
+
 
 def main() -> int:
     functions: set[tuple[str, str]] = set()
@@ -25,6 +33,9 @@ def main() -> int:
         with open(os.path.join(LUA, name), encoding="utf-8") as handle:
             for module, function in CALL.findall(handle.read()):
                 functions.add((module, function))
+
+    for module in DYNAMIC_REGISTER_MODULES:
+        functions.add((module, "register"))
 
     modules = sorted({module for module, _ in functions})
     lines = [

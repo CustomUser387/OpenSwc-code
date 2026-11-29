@@ -37,6 +37,7 @@ pub fn run() -> c_int {
         let title = CString::new("MegaCraft 0.4.2").expect("title");
         InitWindow(0, 0, title.as_ptr());
         SetTargetFPS(60);
+        crate::audio::init_for_android();
 
         let api_version = match crate::lua_vm::LuaVm::new() {
             Ok(vm) => vm.load_api().unwrap_or_else(|_| "unavailable".to_owned()),
@@ -58,6 +59,7 @@ pub fn run() -> c_int {
             EndDrawing();
             frame += 1;
         }
+        crate::audio::close_for_android();
         CloseWindow();
     }
     0

@@ -4,6 +4,7 @@ use std::path::Path;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/native_activity.c");
+    println!("cargo:rerun-if-changed=src/audio_bridge.c");
     println!("cargo:rerun-if-changed=vendor/lua");
     println!("cargo:rerun-if-changed=vendor/raylib");
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
@@ -71,6 +72,9 @@ fn main() {
     ] {
         raylib.file(raylib_src.join(name));
     }
+    // The audio C bridge is part of the same hidden archive: it calls raudio
+    // directly and Rust calls it through `native/src/audio.rs`.
+    raylib.file("src/audio_bridge.c");
     raylib.compile("raylib");
 
     for library in ["EGL", "GLESv2", "OpenSLES", "android", "log", "atomic"] {

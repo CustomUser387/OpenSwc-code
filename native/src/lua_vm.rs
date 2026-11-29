@@ -222,6 +222,11 @@ mod tests {
             assert(game.world.getDimension().in_world == false)
             game.worlds.enter("mc.example.net:25565")
             assert(game.runtime.info().java_protocol == 340)
+            local sound = game.audio.register({id="test_click",path="sound/click.wav",volume=0.5})
+            assert(sound == "test_click")
+            assert(game.audio.play(sound,{volume=0.75,position={x=4,y=0,z=0}}) == true)
+            assert(game.audio.play("sound/step/stone1.wav") == true)
+            assert(game.audio.stop(sound) == true)
             "#,
         )
         .expect("recovered modules execute with native g.* bindings");

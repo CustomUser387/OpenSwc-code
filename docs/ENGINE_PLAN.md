@@ -49,17 +49,20 @@ Full feature parity is **days to weeks**, and byte-identical output is impossibl
 
 ## Current status
 
-P1 done as a typed shape surface: Lua 5.4.9 is vendored, all five modules execute, and
-all **136** `g.*` functions detected in the Lua sources are generated and registered
-(`native/src/game_bindings_generated.rs`). Host suite: **5/5** tests pass. Real engine
-behaviour behind those functions is still stubbed.
-P2 is building: raylib 5.5 is vendored and statically linked for Android with hidden
+P1 done: Lua 5.4.9 is vendored, all five modules execute, and all **145** `g.*`
+functions detected in the Lua sources (including dynamic `g[kind].register`) are
+generated and registered (`native/src/game_bindings_generated.rs`).
+P2 building: raylib 5.5 is vendored and statically linked for Android with hidden
 visibility, native_app_glue calls raylib's `android_main`, and a private Rust callback
-drives a window loop that draws placeholder sky/ground and the Lua API version. Both
-ABIs still expose exactly 10 dynamic symbols. World mesh, textures and the shipped
-shader are not wired yet.
-P3 is building: `native/src/network.rs` implements RakNet magic/ping/pong/open-request,
-Java VarInt/handshake/login for protocols 4/47/340 and Bedrock batch framing; all
-codecs have host tests and `g.worlds.enter` records the selected target. Live socket
-sessions, reliable frames and the Java bridge loop are still pending. P4–P6 are not
-started; see `docs/COVERAGE.md`.
+drives a window loop that draws placeholder sky/ground and the Lua API version. World
+mesh, textures and the shipped shader are not wired yet.
+P3 building: `native/src/network.rs` implements RakNet magic/ping/pong/open-request,
+Java VarInt/handshake/login for protocols 4/47/340 and Bedrock batch framing;
+`g.worlds.enter` records the selected target. Live socket sessions and reliable frames
+are still pending.
+P4 building: `native/src/audio.rs` parses `sounds.json`, registers Lua sound
+definitions, computes distance falloff/stereo pan and calls a hidden C bridge into
+raylib `raudio`; OGG/WAV files are read from the APK AssetManager. No live gameplay
+listener updates or music streaming yet.
+Host suite: **13/13** tests pass; both ABIs keep exactly 10 dynamic exports. P5–P6 are
+not started; see `docs/COVERAGE.md`.

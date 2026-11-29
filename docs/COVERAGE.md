@@ -9,7 +9,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 | Android launcher (`MainActivity` + 101 classes) | JADX reference (102 files) + smali | Scaffold | JADX output has ~100 javac errors; parity APK keeps the original DEX |
 | Android manifest / resources | Yes (apktool) | Yes | package, permissions, theme, mipmaps reproduced |
 | Assets (textures, sounds, shaders, fonts) | Yes (verbatim) | Yes | 1 358 files, SHA-256 manifest; Mojang textures need replacement before publishing |
-| Lua mod API | Yes (~1 180 lines) | VM + `g.*` surface | Five modules run in a statically linked Lua 5.4.9 VM; all **136** `g.*` functions found in the sources are generated into `native/src/game_bindings_generated.rs` and registered as shape stubs; `api_base.lua` executes, plugins can be constructed and timer handles cancelled in host tests |
+| Lua mod API | Yes (~1 180 lines) | VM + `g.*` surface | Five modules run in a statically linked Lua 5.4.9 VM; all **145** `g.*` functions (including dynamic `g[kind].register`) are generated into `native/src/game_bindings_generated.rs`; audio, network and world bindings now have real behaviour behind the generated surface |
 | JNI surface | Yes (9 signatures) | Yes | 10/10 dynamic exports (9 JNI + NativeActivity), no extras, both ABIs |
 | NativeActivity entry point | Yes (NDK header) | Yes | Rust-owned `ANativeActivity_onCreate`, C lifecycle shim with no-op callbacks |
 | Renderer (GLES) | raylib 5.5 identified from strings | Window loop compiled | `native/vendor/raylib` (zlib) statically linked with hidden visibility; Android `android_main` → Rust engine callback; placeholder sky/ground + Lua status text renders, world mesh pending |
@@ -18,7 +18,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 | Mobs / gameplay | Upstream pin unavailable | No | Horizon repo deleted/hidden; `HORIZON_MOBS_UPSTREAM.txt` was in the missing ZIP |
 | Networking / LAN | RakNet + Java bridge identified | Codecs + address selection | `native/src/network.rs` implements RakNet magic/ping/pong/open-request, Java VarInt/handshake/login (protocols 4/47/340) and Bedrock batch framing; `g.worlds.enter` stores the target; live socket session not yet driven from the render loop |
 | Save format | No | No | Not yet investigated |
-| Sound system | `raudio`/miniaudio identified | Library linked | raylib `raudio.c` is compiled for Android; `sounds.json` loader and positional playback not written yet |
+| Sound system | `raudio`/miniaudio identified | Loader + playback | `native/src/audio.rs` parses `sounds.json`, registers Lua `SoundDefinition`s and applies distance/pan; hidden `native/src/audio_bridge.c` loads OGG/WAV from `assets/sound/**` via `AAssetManager` and calls raylib; 13 host tests pass |
 
 ## Buildability (verified 2026-11-29)
 
@@ -30,10 +30,10 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 - `tools/rebuild_parity_apk.py`: assembles a signed, runnable APK from original smali
   with replacement native libraries; assets are 1336/1336 byte-identical.
 - `tools/check_lua.py`: 5/5 Lua modules parse under Lua 5.4.9.
-- `tools/gen_game_bindings.py`: regenerates the exhaustive 29-module / 136-function
-  native binding list from `native/lua/api_*.lua`.
-- `cargo test --release`: **10/10** host tests pass (Lua VM + generated `g.*` surface,
-  RakNet/Java/batch codecs, 2 worldgen tests).
+- `tools/gen_game_bindings.py`: regenerates the exhaustive 32-module / 145-function
+  native binding list from `native/lua/api_*.lua`, including dynamic `register` calls.
+- `cargo test --release`: **13/13** host tests pass (Lua VM + generated `g.*` surface,
+  RakNet/Java/batch codecs, sounds.json/positional audio, 2 worldgen tests).
 
 ## What would move the needle most
 

@@ -115,6 +115,14 @@
   `g.worlds.enter` now stores the selected server; `g.runtime.info()` reports it.
   Host suite: **10/10** pass.
 
+- P4 started: added `native/src/audio.rs` (minimal JSON parser for `sounds.json`,
+  sound registry, `g.audio.register/play/stop`, distance falloff and stereo pan) and
+  hidden `native/src/audio_bridge.c` (AssetManager + raudio OGG/WAV loading). The Lua
+  API now registers and plays sounds in host tests. `gen_game_bindings.py` learned the
+  dynamic `g[kind].register` call sites, so the surface grew to 32 modules / 145
+  functions. Host suite: **13/13** pass; both Android libraries build and keep exactly
+  10 dynamic exports.
+
 ### Current blockers
 
 1. Horizon source remains unavailable; mobs/structures cannot be ported verbatim.

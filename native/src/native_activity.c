@@ -9,10 +9,12 @@
  * main() is compiled with hidden visibility, so the final library keeps the
  * original ten-symbol export table instead of gaining an extra `main` export.
  */
+#include <android/asset_manager.h>
 #include <android/native_activity.h>
 #include <stddef.h>
 
 void megacraft_glue_onCreate(ANativeActivity *activity, void *saved_state, size_t saved_state_size);
+void megacraft_audio_set_asset_manager(AAssetManager *manager);
 
 typedef int (*megacraft_engine_main_fn)(void);
 static megacraft_engine_main_fn megacraft_engine_main = 0;
@@ -28,5 +30,8 @@ int main(int argc, char **argv) {
 }
 
 void megacraft_native_activity_on_create(ANativeActivity *activity, void *saved_state, size_t saved_state_size) {
+    // Give the hidden audio bridge access to assets/sound/** before the glue
+    // thread can start the renderer and load any sounds.
+    megacraft_audio_set_asset_manager(activity->assetManager);
     megacraft_glue_onCreate(activity, saved_state, saved_state_size);
 }

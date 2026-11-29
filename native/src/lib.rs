@@ -11,6 +11,7 @@
 
 #![allow(non_snake_case, non_camel_case_types)]
 
+mod audio;
 mod game_bindings;
 mod game_bindings_generated;
 #[cfg(target_os = "android")]

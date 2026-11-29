@@ -13,6 +13,9 @@ use crate::game_bindings_generated::{GAME_FUNCTIONS, GAME_MODULES};
 
 // lua_upvalueindex(1) == LUA_REGISTRYINDEX - 1, with LUAI_MAXSTACK = 1_000_000.
 const UPVALUE_1: c_int = -1_001_001;
+const LUA_TNUMBER: c_int = 3;
+const LUA_TSTRING: c_int = 4;
+const LUA_TTABLE: c_int = 5;
 
 type LuaState = c_void;
 
@@ -35,6 +38,9 @@ extern "C" {
     fn lua_setmetatable(L: *mut LuaState, objindex: c_int) -> c_int;
     fn lua_settop(L: *mut LuaState, idx: c_int);
     fn lua_tolstring(L: *mut LuaState, idx: c_int, len: *mut usize) -> *const c_char;
+    // Lua 5.4 exposes lua_tonumber as a macro over lua_tonumberx.
+    fn lua_tonumberx(L: *mut LuaState, idx: c_int, isnum: *mut c_int) -> f64;
+    fn lua_type(L: *mut LuaState, idx: c_int) -> c_int;
 }
 
 fn cstr(text: &str) -> CString {
@@ -57,6 +63,57 @@ unsafe fn set_bool(L: *mut LuaState, key: &str, value: bool) {
     let key = cstr(key);
     lua_pushboolean(L, value as c_int);
     lua_setfield(L, -2, key.as_ptr());
+}
+
+unsafe fn value_string(L: *mut LuaState, idx: c_int) -> Option<String> {
+    let raw = lua_tolstring(L, idx, ptr::null_mut());
+    if raw.is_null() {
+        return None;
+    }
+    CStr::from_ptr(raw).to_str().ok().map(str::to_owned)
+}
+
+unsafe fn field_type(L: *mut LuaState, idx: c_int, key: &str) -> c_int {
+    let key = cstr(key);
+    lua_getfield(L, idx, key.as_ptr());
+    let kind = lua_type(L, -1);
+    lua_settop(L, -2);
+    kind
+}
+
+unsafe fn table_string(L: *mut LuaState, idx: c_int, key: &str) -> Option<String> {
+    if field_type(L, idx, key) != LUA_TSTRING {
+        return None;
+    }
+    let key = cstr(key);
+    lua_getfield(L, idx, key.as_ptr());
+    let value = value_string(L, -1);
+    lua_settop(L, -2);
+    value
+}
+
+unsafe fn table_number(L: *mut LuaState, idx: c_int, key: &str) -> Option<f64> {
+    if field_type(L, idx, key) != LUA_TNUMBER {
+        return None;
+    }
+    let key = cstr(key);
+    lua_getfield(L, idx, key.as_ptr());
+    let value = lua_tonumberx(L, -1, ptr::null_mut());
+    lua_settop(L, -2);
+    Some(value)
+}
+
+unsafe fn table_position(L: *mut LuaState, idx: c_int, key: &str) -> Option<[f32; 3]> {
+    if field_type(L, idx, key) != LUA_TTABLE {
+        return None;
+    }
+    let key = cstr(key);
+    lua_getfield(L, idx, key.as_ptr());
+    let x = table_number(L, -1, "x").unwrap_or(0.0) as f32;
+    let y = table_number(L, -1, "y").unwrap_or(0.0) as f32;
+    let z = table_number(L, -1, "z").unwrap_or(0.0) as f32;
+    lua_settop(L, -2);
+    Some([x, y, z])
 }
 
 /// `handle:anything()` returns the handle itself, which keeps chained Lua
@@ -154,6 +211,44 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                 }
             }
             make_handle(L)
+        }
+        "audio.register" => {
+            let id = table_string(L, 1, "id")
+                .or_else(|| table_string(L, 1, "name"))
+                .unwrap_or_default();
+            let path = table_string(L, 1, "path")
+                .or_else(|| table_string(L, 1, "file"))
+                .or_else(|| table_string(L, 1, "sound"))
+                .unwrap_or_else(|| id.clone());
+            let volume = table_number(L, 1, "volume").unwrap_or(1.0) as f32;
+            let pitch = table_number(L, 1, "pitch").unwrap_or(1.0) as f32;
+            let mut engine = crate::audio::engine()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let index = engine.register(&id, &path, volume, pitch);
+            let registered = if id.is_empty() { format!("sound_{index}") } else { id };
+            let bytes = registered.as_bytes();
+            lua_pushlstring(L, bytes.as_ptr() as *const c_char, bytes.len());
+        }
+        "audio.play" | "audio.stop" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            let mut options = crate::audio::PlayOptions::new();
+            if full_name == "audio.play" && lua_type(L, 2) == LUA_TTABLE {
+                options.volume = table_number(L, 2, "volume").unwrap_or(1.0) as f32;
+                options.pitch = table_number(L, 2, "pitch").unwrap_or(1.0) as f32;
+                options.max_distance = table_number(L, 2, "max_distance").unwrap_or(0.0) as f32;
+                options.position = table_position(L, 2, "position");
+                options.listener = table_position(L, 2, "listener");
+            }
+            let mut engine = crate::audio::engine()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ok = if full_name == "audio.play" {
+                engine.play(&id, &options)
+            } else {
+                engine.stop(&id)
+            };
+            lua_pushboolean(L, ok as c_int);
         }
         "world.getDimension" => {
             lua_createtable(L, 0, 0);
