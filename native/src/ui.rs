@@ -259,6 +259,15 @@ pub fn selected() -> usize {
     lock_state().selected
 }
 
+pub fn set_selected(index: usize) {
+    let items = menu_items();
+    if items.is_empty() {
+        return;
+    }
+    let mut guard = lock_state();
+    guard.selected = index.min(items.len().saturating_sub(1));
+}
+
 pub fn move_selection(delta: isize) {
     let items = menu_items();
     if items.is_empty() {

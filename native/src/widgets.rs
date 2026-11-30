@@ -429,15 +429,41 @@ pub fn move_hud_selection(delta: isize) {
     }
 }
 
-/// Activate the highlighted HUD button and return its id so the caller can
-/// emit the matching `ui_button_press.<id>` event on the Lua-owning thread.
-pub fn activate_hud_button() -> Option<String> {
+pub fn select_hud_button(id: &str) -> bool {
     let buttons: Vec<Widget> = hud_snapshot()
         .into_iter()
         .filter(|widget| widget.interactive())
         .collect();
-    let selection = HUD_SELECTION.lock().ok()?.clone();
+    if let Some(index) = buttons.iter().position(|widget| widget.id == id) {
+        if let Ok(mut selection) = HUD_SELECTION.lock() {
+            *selection = index;
+        }
+        return true;
+    }
+    false
+}
+
+pub fn selected_hud_button_id() -> Option<String> {
+    let buttons: Vec<Widget> = hud_snapshot()
+        .into_iter()
+        .filter(|widget| widget.interactive())
+        .collect();
+    let selection = *HUD_SELECTION.lock().ok()?;
     buttons.get(selection).map(|widget| widget.id.clone())
+}
+
+/// Activate the highlighted HUD button and return its id so the caller can
+/// emit the matching `ui_button_press.<id>` event on the Lua-owning thread.
+pub fn activate_hud_button() -> Option<String> {
+    selected_hud_button_id()
+}
+
+pub fn activate_hud_button_by_id(id: &str) -> Option<String> {
+    if select_hud_button(id) {
+        activate_hud_button()
+    } else {
+        None
+    }
 }
 
 pub struct WindowSnapshot {
@@ -468,6 +494,34 @@ pub fn open_window_snapshot() -> Option<WindowSnapshot> {
         elements: window.elements,
         selection,
     })
+}
+
+pub fn open_window_id() -> Option<String> {
+    OPEN_CONTAINER.lock().ok()?.clone()
+}
+
+pub fn select_window_element(id: &str) -> bool {
+    let Some(snapshot) = open_window_snapshot() else { return false };
+    let interactive: Vec<&Widget> = snapshot
+        .elements
+        .iter()
+        .filter(|element| element.interactive())
+        .collect();
+    if let Some(index) = interactive.iter().position(|element| element.id == id) {
+        if let Ok(mut selection) = SELECTION.lock() {
+            *selection = index;
+        }
+        return true;
+    }
+    false
+}
+
+pub fn activate_window_element(id: &str) -> Option<(String, String, f32)> {
+    if select_window_element(id) {
+        activate_selection()
+    } else {
+        None
+    }
 }
 
 pub fn move_selection(delta: isize) {

@@ -109,6 +109,9 @@ extern "C" {
     fn GetFrameTime() -> f32;
     fn IsKeyPressed(key: c_int) -> c_int;
     fn IsKeyDown(key: c_int) -> c_int;
+    fn IsMouseButtonPressed(button: c_int) -> c_int;
+    fn GetMousePosition() -> Vector2;
+    fn GetTouchPointCount() -> c_int;
     fn LoadFileData(file_name: *const c_char, data_size: *mut c_int) -> *mut u8;
     fn UnloadFileData(data: *mut u8);
     fn LoadImageFromMemory(file_type: *const c_char, file_data: *const u8, data_size: c_int) -> Image;
@@ -142,6 +145,7 @@ const KEY_S: c_int = 83;
 const KEY_D: c_int = 68;
 const KEY_SPACE: c_int = 32;
 const KEY_LEFT_SHIFT: c_int = 340;
+const MOUSE_BUTTON_LEFT: c_int = 0;
 
 const SHADER_UNIFORM_FLOAT: c_int = 0;
 const SHADER_UNIFORM_VEC2: c_int = 1;
@@ -276,6 +280,27 @@ unsafe fn draw_centered(text: &str, y: c_int, width: c_int, size: c_int) {
     }
 }
 
+fn point_in_rect(x: f32, y: f32, rect: Rectangle) -> bool {
+    x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
+}
+
+fn pointer_press() -> Option<Vector2> {
+    static WAS_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    unsafe {
+        let down = GetTouchPointCount() > 0 || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) != 0;
+        let was_down = WAS_DOWN.swap(down, std::sync::atomic::Ordering::Relaxed);
+        if down && !was_down {
+            Some(GetMousePosition())
+        } else {
+            // Keep edge state for held touch; release when no touch/mouse.
+            if !down {
+                WAS_DOWN.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            None
+        }
+    }
+}
+
 unsafe fn draw_text_clipped(
     text: &str,
     x: c_int,
@@ -361,20 +386,25 @@ unsafe fn draw_hud_widgets(width: c_int, height: c_int) {
         return;
     }
     let white = Color { r: 255, g: 255, b: 255, a: 255 };
-    let selection = crate::widgets::activate_hud_button();
+    let selected_id = crate::widgets::selected_hud_button_id();
     for widget in &widgets {
-        let highlighted = selection.as_deref() == Some(widget.id.as_str());
+        let highlighted = selected_id.as_deref() == Some(widget.id.as_str());
         draw_widget(widget, widget_rect(widget, width, height), highlighted, white);
     }
+}
+
+fn window_layout(snapshot: &crate::widgets::WindowSnapshot, width: c_int, height: c_int) -> (f32, f32, f32, f32) {
+    let panel_w = snapshot.width.min(width.saturating_sub(16) as f32).max(120.0);
+    let panel_h = snapshot.height.min(height.saturating_sub(16) as f32).max(80.0);
+    let panel_x = ((width as f32 - panel_w) * 0.5).max(4.0);
+    let panel_y = ((height as f32 - panel_h) * 0.5).max(4.0);
+    (panel_x, panel_y, panel_w, panel_h)
 }
 
 unsafe fn draw_open_window(width: c_int, height: c_int) {
     let Some(snapshot) = crate::widgets::open_window_snapshot() else { return };
     let white = Color { r: 255, g: 255, b: 255, a: 255 };
-    let panel_w = snapshot.width.min(width.saturating_sub(16) as f32).max(120.0);
-    let panel_h = snapshot.height.min(height.saturating_sub(16) as f32).max(80.0);
-    let panel_x = ((width as f32 - panel_w) * 0.5).max(4.0);
-    let panel_y = ((height as f32 - panel_h) * 0.5).max(4.0);
+    let (panel_x, panel_y, panel_w, panel_h) = window_layout(&snapshot, width, height);
     DrawRectangle(
         panel_x as c_int,
         panel_y as c_int,
@@ -767,18 +797,24 @@ unsafe fn draw_terrain(terrain: &TerrainView) {
     EndMode3D();
 }
 
+fn menu_layout(width: c_int, height: c_int, count: usize) -> (c_int, c_int, c_int) {
+    let panel_height = 64 + count as c_int * 44;
+    let panel_x = (width - 360).max(4) / 2;
+    let panel_y = (height - panel_height).max(48) / 2;
+    (panel_x, panel_y, panel_height)
+}
+
 unsafe fn draw_menu(width: c_int, height: c_int) {
     let items = crate::ui::menu_items();
     let selected = crate::ui::selected();
-    let panel_height = 64 + items.len() as c_int * 44;
-    let panel_x = (width - 360).max(4) / 2;
-    let panel_y = (height - panel_height).max(48) / 2;
+    let (panel_x, panel_y, panel_height) = menu_layout(width, height, items.len());
     DrawRectangle(panel_x, panel_y, 360, panel_height, Color { r: 12, g: 18, b: 26, a: 205 });
     draw_centered(&crate::ui::screen_title(), panel_y + 14, width, 24);
     for (index, item) in items.iter().enumerate() {
         let y = panel_y + 58 + index as c_int * 44;
+        let rect = Rectangle { x: (panel_x + 16) as f32, y: (y - 6) as f32, width: 328.0, height: 38.0 };
         if index == selected {
-            DrawRectangle(panel_x + 16, y - 6, 328, 38, Color { r: 64, g: 116, b: 180, a: 255 });
+            DrawRectangle(rect.x as c_int, rect.y as c_int, rect.width as c_int, rect.height as c_int, Color { r: 64, g: 116, b: 180, a: 255 });
         }
         let estimate = (item.label.chars().count() * 8).min(usize::MAX) as c_int;
         let x = (width - estimate).max(4) / 2;
@@ -786,6 +822,69 @@ unsafe fn draw_menu(width: c_int, height: c_int) {
             DrawText(label.as_ptr(), x, y, 18, Color { r: 255, g: 255, b: 255, a: 255 });
         }
     }
+}
+
+fn handle_menu_pointer_at(pointer: Vector2, width: c_int, height: c_int) -> bool {
+    let items = crate::ui::menu_items();
+    if items.is_empty() { return false; }
+    let (panel_x, panel_y, _) = menu_layout(width, height, items.len());
+    for (index, _) in items.iter().enumerate() {
+        let y = panel_y + 58 + index as c_int * 44;
+        let rect = Rectangle { x: (panel_x + 16) as f32, y: (y - 6) as f32, width: 328.0, height: 38.0 };
+        if point_in_rect(pointer.x, pointer.y, rect) {
+            crate::ui::set_selected(index);
+            crate::ui::activate();
+            return true;
+        }
+    }
+    false
+}
+
+fn handle_hud_pointer_at(pointer: Vector2, width: c_int, height: c_int) -> bool {
+    for widget in crate::widgets::hud_snapshot() {
+        if !widget.interactive() {
+            continue;
+        }
+        let rect = widget_rect(&widget, width, height);
+        if point_in_rect(pointer.x, pointer.y, rect) {
+            if let Some(id) = crate::widgets::activate_hud_button_by_id(&widget.id) {
+                crate::events::emit(&format!("ui_button_press.{id}"), &[]);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn handle_window_pointer_at(pointer: Vector2, width: c_int, height: c_int) -> bool {
+    let Some(snapshot) = crate::widgets::open_window_snapshot() else { return false };
+    let (panel_x, panel_y, panel_w, panel_h) = window_layout(&snapshot, width, height);
+    for (index, widget) in snapshot.elements.iter().enumerate() {
+        let y = panel_y + 36.0 + index as f32 * 30.0;
+        if y + 24.0 > panel_y + panel_h - 6.0 {
+            break;
+        }
+        let rect = Rectangle {
+            x: panel_x + 12.0,
+            y,
+            width: panel_w - 24.0,
+            height: 24.0,
+        };
+        if widget.interactive() && point_in_rect(pointer.x, pointer.y, rect) {
+            if let Some((id, element, value)) = crate::widgets::activate_window_element(&widget.id) {
+                crate::events::emit(
+                    "window_action",
+                    &[
+                        ("id", crate::events::Field::from(id.as_str())),
+                        ("element", crate::events::Field::from(element.as_str())),
+                        ("value", crate::events::Field::Number(value as f64)),
+                    ],
+                );
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Menu navigation uses discrete key presses; the in-world camera uses held
@@ -1154,6 +1253,15 @@ pub fn run() -> c_int {
 
             let width = GetScreenWidth();
             let height = GetScreenHeight();
+            if let Some(pointer) = pointer_press() {
+                let mut pointer_consumed = handle_window_pointer_at(pointer, width, height);
+                if !pointer_consumed {
+                    pointer_consumed = handle_hud_pointer_at(pointer, width, height);
+                }
+                if !pointer_consumed && crate::ui::current_screen() != crate::ui::Screen::MainMenu {
+                    let _ = handle_menu_pointer_at(pointer, width, height);
+                }
+            }
             BeginDrawing();
             ClearBackground(Color { r: 120, g: 170, b: 220, a: 255 });
             draw_terrain(&terrain);
