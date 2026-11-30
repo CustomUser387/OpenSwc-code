@@ -913,6 +913,12 @@ fn java_play_session(
             Some(0x10) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 apply_multi_block_change(generation, jp::parse_multi_block_change(&body)?);
             }
+            Some(0x09) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (x, y, z, _action, nbt) = jp::parse_update_block_entity(&body)?;
+                let id = nbt.get("id").and_then(crate::save::Nbt::as_str).unwrap_or("unknown").to_owned();
+                crate::save::set_block_entity(x, y, z, nbt);
+                publish(generation, PlayEvent::BlockEntity { x, y, z, id });
+            }
             Some(0x1f) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let id = jp::parse_keep_alive(&body)?;
                 if let Ok(outbound) = OUTBOUND.lock() {

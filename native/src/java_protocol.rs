@@ -536,6 +536,18 @@ pub fn parse_destroy_entities(body: &[u8]) -> Result<Vec<i64>, String> {
     Ok(ids)
 }
 
+/// Parse `Update Block Entity` (0x09). Returns world position, action id, and
+/// parsed NBT payload. 1.12.2 uses the same NBT format as chunk block entities.
+pub fn parse_update_block_entity(body: &[u8]) -> Result<(i32, i32, i32, u8, crate::save::Nbt), String> {
+    check_id(body, 0x09, "update block entity")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let (x, y, z) = read_position(&mut cursor)?;
+    let action = cursor.u8()?;
+    let rest = cursor.data.get(cursor.offset..).ok_or("missing block entity nbt")?;
+    let nbt = crate::save::parse_nbt(rest).map_err(|err| err.to_string())?;
+    Ok((x, y, z, action, nbt))
+}
+
 /// Parse `Keep Alive` (0x1F).
 pub fn parse_keep_alive(body: &[u8]) -> Result<i64, String> {
     check_id(body, 0x1f, "keep alive")?;
@@ -692,6 +704,29 @@ mod tests {
         packet[13] = 0;
         assert!(parse_chunk_data(&packet, 0).is_err());
         assert!(parse_chunk_data(&[PLAY, 0], 0).is_err());
+    }
+
+    #[test]
+    fn update_block_entity_decodes_position_action_and_nbt() {
+        use crate::save::{write_nbt, Nbt};
+        use std::collections::BTreeMap;
+
+        let tag = Nbt::Compound(BTreeMap::from([
+            ("id".to_owned(), Nbt::String("minecraft:chest".to_owned())),
+            ("x".to_owned(), Nbt::Int(9)),
+            ("y".to_owned(), Nbt::Int(64)),
+            ("z".to_owned(), Nbt::Int(-2)),
+            ("Custom".to_owned(), Nbt::Int(1)),
+        ]));
+        let mut body = vec![0x09];
+        put_position(&mut body, 9, 64, -2);
+        body.push(1);
+        body.extend_from_slice(&write_nbt("", &tag));
+
+        let (x, y, z, action, parsed) = parse_update_block_entity(&body).expect("update block entity");
+        assert_eq!((x, y, z, action), (9, 64, -2, 1));
+        assert_eq!(parsed.get("id").and_then(Nbt::as_str), Some("minecraft:chest"));
+        assert_eq!(parsed.get("Custom"), Some(&Nbt::Int(1)));
     }
 
     #[test]
