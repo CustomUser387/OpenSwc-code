@@ -18,6 +18,7 @@ mod events;
 mod game_bindings;
 mod game_bindings_generated;
 mod json;
+mod lighting;
 mod localization;
 mod settings;
 mod terrain_render;

@@ -257,6 +257,16 @@
   both ABIs, Lua **5/5**, signed APK and assets **1336/1336** byte-identical.
   Strings: arm64 2262/25048 shared (9.0%); armv7 2205/29995 shared (7.4%).
 
+- Added `native/src/lighting.rs` with host-tested daylight, voxel tint and
+  sky/fog/sunset/rain parameters. The custom terrain shader now receives
+  `worldDarkness`, `rainAmount`, `sunset`, `fogRange`, `skyTop`, `skyBottom`,
+  and per-frame `cameraPos`; this is a clean-room subset of the shipped GLSL,
+  not full `terrain_compat`/`render_lights.glsl` parity.
+- Full `tools/build_all.ps1` rerun after the lighting/shader change: host tests
+  **55/55**, native libs build, Gradle `assembleDebug` succeeds, exports **10/10**
+  both ABIs, Lua **5/5**, signed APK and assets **1336/1336** byte-identical.
+  Strings: arm64 2263/25048 shared (9.0%); armv7 2209/29995 shared (7.4%).
+
 ### Current next actions
 
 1. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (fog, daylight,

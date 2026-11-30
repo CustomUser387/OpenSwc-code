@@ -143,6 +143,8 @@ const KEY_SPACE: c_int = 32;
 const KEY_LEFT_SHIFT: c_int = 340;
 
 const SHADER_UNIFORM_FLOAT: c_int = 0;
+const SHADER_UNIFORM_VEC2: c_int = 1;
+const SHADER_UNIFORM_VEC3: c_int = 2;
 const SHADER_UNIFORM_VEC4: c_int = 3;
 
 const TERRAIN_VS: &str = r#"#version 100
@@ -155,13 +157,16 @@ varying vec2 fragTexCoord;
 varying vec2 fragTexCoord2;
 varying vec4 fragColor;
 varying vec3 fragNormal;
+varying vec3 worldPos;
 uniform mat4 mvp;
 uniform mat4 matModel;
+uniform vec3 cameraPos;
 void main() {
     fragTexCoord = vertexTexCoord;
     fragTexCoord2 = vertexTexCoord2;
     fragColor = vertexColor;
     fragNormal = normalize(vec3(matModel * vec4(vertexNormal, 0.0)));
+    worldPos = (matModel * vec4(vertexPosition, 1.0)).xyz - cameraPos;
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }
 "#;
@@ -172,9 +177,16 @@ varying vec2 fragTexCoord;
 varying vec2 fragTexCoord2;
 varying vec4 fragColor;
 varying vec3 fragNormal;
+varying vec3 worldPos;
 uniform sampler2D texture0;
 uniform vec4 colDiffuse;
 uniform vec4 tileSize; // uSize,vSize,atlasCols,atlasRows in UV units
+uniform float worldDarkness;
+uniform float rainAmount;
+uniform float sunset;
+uniform vec2 fogRange;
+uniform vec3 skyTop;
+uniform vec3 skyBottom;
 void main() {
     vec2 ts = tileSize.xy;
     vec2 uv;
@@ -188,21 +200,57 @@ void main() {
     vec4 tex = texture2D(texture0, uv);
     if (tex.a < 0.1) discard;
     float shade = 0.55 + 0.45 * max(dot(fragNormal, normalize(vec3(0.3, 1.0, 0.2))), 0.0);
-    gl_FragColor = vec4(tex.rgb * fragColor.rgb * shade, tex.a * fragColor.a) * colDiffuse;
+    vec3 daylight = mix(vec3(1.0), vec3(0.22, 0.26, 0.38), worldDarkness);
+    vec3 lit = tex.rgb * fragColor.rgb * shade * daylight;
+    if (rainAmount > 0.0) {
+        float grey = dot(lit, vec3(0.30, 0.59, 0.11));
+        lit = mix(lit, vec3(grey) * 0.65, rainAmount * 0.20);
+    }
+    float dist = length(worldPos.xz);
+    float fog = clamp((dist - fogRange.x) / max(0.001, fogRange.y - fogRange.x), 0.0, 1.0);
+    if (fog > 0.0) {
+        float rayY = worldPos.y / max(length(worldPos), 0.001);
+        vec3 sky = mix(skyBottom, skyTop, smoothstep(0.0, 0.55, rayY));
+        float horizon = 1.0 - smoothstep(0.0, 0.5, abs(rayY));
+        sky = mix(sky, vec3(1.0, 0.32, 0.10), sunset * horizon * 0.55);
+        lit = mix(lit, sky, fog);
+    }
+    gl_FragColor = vec4(lit, tex.a * fragColor.a) * colDiffuse;
 }
 "#;
 
-unsafe fn load_terrain_shader(texture: Texture) -> (Shader, c_int) {
+struct TerrainUniforms {
+    tile: c_int,
+    camera_pos: c_int,
+    world_darkness: c_int,
+    rain_amount: c_int,
+    sunset: c_int,
+    fog_range: c_int,
+    sky_top: c_int,
+    sky_bottom: c_int,
+}
+
+unsafe fn load_terrain_shader() -> (Shader, TerrainUniforms) {
     let vs = CString::new(TERRAIN_VS).unwrap();
     let fs = CString::new(TERRAIN_FS).unwrap();
     let shader = LoadShaderFromMemory(vs.as_ptr(), fs.as_ptr());
-    let tile_loc = {
-        let name = CString::new("tileSize").unwrap();
-        GetShaderLocation(shader, name.as_ptr())
+    let location = |name: &str| {
+        let value = CString::new(name).unwrap();
+        GetShaderLocation(shader, value.as_ptr())
     };
-    // set default tile size from atlas: 8 cols x rows, 1/cols,1/rows
-    let _ = texture;
-    (shader, tile_loc)
+    (
+        shader,
+        TerrainUniforms {
+            tile: location("tileSize"),
+            camera_pos: location("cameraPos"),
+            world_darkness: location("worldDarkness"),
+            rain_amount: location("rainAmount"),
+            sunset: location("sunset"),
+            fog_range: location("fogRange"),
+            sky_top: location("skyTop"),
+            sky_bottom: location("skyBottom"),
+        },
+    )
 }
 
 /// Draw one HUD line, truncating to the visible width so long chat/toast text
@@ -245,6 +293,7 @@ struct TerrainView {
     material: Material,
     texture: Texture,
     shader: Shader,
+    uniforms: TerrainUniforms,
     atlas: AtlasMap,
     generator: WorldGen,
     player: crate::player::Player,
@@ -359,7 +408,7 @@ unsafe fn upload_chunk_mesh(data: ChunkMeshData) -> Option<ChunkRender> {
 impl TerrainView {
     unsafe fn new(seed: i64) -> Self {
         let (texture, atlas) = build_atlas();
-        let (shader, tile_loc) = load_terrain_shader(texture);
+        let (shader, uniforms) = load_terrain_shader();
         let mut material = LoadMaterialDefault();
         material.shader = shader;
         SetMaterialTexture(&mut material, MATERIAL_MAP_DIFFUSE, texture);
@@ -367,8 +416,28 @@ impl TerrainView {
         let cols = 8.0f32;
         let rows = ((ATLAS_TEXTURES.len() as f32) / cols).ceil();
         let tile = [1.0/cols, 1.0/rows, cols, rows];
-        if tile_loc >= 0 {
-            SetShaderValue(shader, tile_loc, tile.as_ptr() as *const c_void, SHADER_UNIFORM_VEC4);
+        if uniforms.tile >= 0 {
+            SetShaderValue(shader, uniforms.tile, tile.as_ptr() as *const c_void, SHADER_UNIFORM_VEC4);
+        }
+        let env = crate::lighting::Environment::default();
+        let fog = [env.fog_start, env.fog_end];
+        if uniforms.world_darkness >= 0 {
+            SetShaderValue(shader, uniforms.world_darkness, &env.world_darkness as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
+        }
+        if uniforms.rain_amount >= 0 {
+            SetShaderValue(shader, uniforms.rain_amount, &env.rain_amount as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
+        }
+        if uniforms.sunset >= 0 {
+            SetShaderValue(shader, uniforms.sunset, &env.sunset as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
+        }
+        if uniforms.fog_range >= 0 {
+            SetShaderValue(shader, uniforms.fog_range, fog.as_ptr() as *const c_void, SHADER_UNIFORM_VEC2);
+        }
+        if uniforms.sky_top >= 0 {
+            SetShaderValue(shader, uniforms.sky_top, env.sky_top.as_ptr() as *const c_void, SHADER_UNIFORM_VEC3);
+        }
+        if uniforms.sky_bottom >= 0 {
+            SetShaderValue(shader, uniforms.sky_bottom, env.sky_bottom.as_ptr() as *const c_void, SHADER_UNIFORM_VEC3);
         }
         let generator = WorldGen::new(seed);
         let center_cx = 0;
@@ -382,6 +451,7 @@ impl TerrainView {
             material,
             texture,
             shader,
+            uniforms,
             atlas,
             generator,
             player,
@@ -474,6 +544,15 @@ unsafe fn draw_terrain(terrain: &TerrainView) {
         near_plane: 0.1,
         far_plane: 512.0,
     };
+    if terrain.uniforms.camera_pos >= 0 {
+        let camera_position = [camera.position.x, camera.position.y, camera.position.z];
+        SetShaderValue(
+            terrain.shader,
+            terrain.uniforms.camera_pos,
+            camera_position.as_ptr() as *const c_void,
+            SHADER_UNIFORM_VEC3,
+        );
+    }
     BeginMode3D(camera);
     for (cx, cz, chunk) in &terrain.chunks {
         let mut m = Matrix::identity();
