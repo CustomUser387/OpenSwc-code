@@ -122,12 +122,79 @@ extern "C" {
     fn UnloadMaterial(material: Material);
     fn SetMaterialTexture(material: *mut Material, map_type: c_int, texture: Texture);
     fn DrawMesh(mesh: Mesh, material: Material, transform: Matrix);
+    fn LoadShaderFromMemory(vs_code: *const c_char, fs_code: *const c_char) -> Shader;
+    fn UnloadShader(shader: Shader);
+    fn GetShaderLocation(shader: Shader, uniform_name: *const c_char) -> c_int;
+    fn SetShaderValue(shader: Shader, loc_index: c_int, value: *const c_void, uniform_type: c_int);
 }
 
 const KEY_UP: c_int = 265;
 const KEY_DOWN: c_int = 264;
 const KEY_ENTER: c_int = 257;
 const KEY_ESCAPE: c_int = 256;
+
+const SHADER_UNIFORM_FLOAT: c_int = 0;
+const SHADER_UNIFORM_VEC4: c_int = 3;
+
+const TERRAIN_VS: &str = r#"#version 100
+attribute vec3 vertexPosition;
+attribute vec2 vertexTexCoord;
+attribute vec2 vertexTexCoord2;
+attribute vec4 vertexColor;
+attribute vec3 vertexNormal;
+varying vec2 fragTexCoord;
+varying vec2 fragTexCoord2;
+varying vec4 fragColor;
+varying vec3 fragNormal;
+uniform mat4 mvp;
+uniform mat4 matModel;
+void main() {
+    fragTexCoord = vertexTexCoord;
+    fragTexCoord2 = vertexTexCoord2;
+    fragColor = vertexColor;
+    fragNormal = normalize(vec3(matModel * vec4(vertexNormal, 0.0)));
+    gl_Position = mvp * vec4(vertexPosition, 1.0);
+}
+"#;
+
+const TERRAIN_FS: &str = r#"#version 100
+precision mediump float;
+varying vec2 fragTexCoord;
+varying vec2 fragTexCoord2;
+varying vec4 fragColor;
+varying vec3 fragNormal;
+uniform sampler2D texture0;
+uniform vec4 colDiffuse;
+uniform vec4 tileSize; // uSize,vSize,atlasCols,atlasRows in UV units
+void main() {
+    vec2 ts = tileSize.xy;
+    vec2 uv;
+    if (fragTexCoord2.x > 1.001 || fragTexCoord2.y > 1.001) {
+        vec2 tileMin = floor(fragTexCoord / ts) * ts;
+        uv = tileMin + fract(fragTexCoord2) * ts;
+        uv = clamp(uv, tileMin + ts * 0.003, tileMin + ts * 0.997);
+    } else {
+        uv = fragTexCoord;
+    }
+    vec4 tex = texture2D(texture0, uv);
+    if (tex.a < 0.1) discard;
+    float shade = 0.55 + 0.45 * max(dot(fragNormal, normalize(vec3(0.3, 1.0, 0.2))), 0.0);
+    gl_FragColor = vec4(tex.rgb * fragColor.rgb * shade, tex.a * fragColor.a) * colDiffuse;
+}
+"#;
+
+unsafe fn load_terrain_shader(texture: Texture) -> (Shader, c_int) {
+    let vs = CString::new(TERRAIN_VS).unwrap();
+    let fs = CString::new(TERRAIN_FS).unwrap();
+    let shader = LoadShaderFromMemory(vs.as_ptr(), fs.as_ptr());
+    let tile_loc = {
+        let name = CString::new("tileSize").unwrap();
+        GetShaderLocation(shader, name.as_ptr())
+    };
+    // set default tile size from atlas: 8 cols x rows, 1/cols,1/rows
+    let _ = texture;
+    (shader, tile_loc)
+}
 
 /// Draw one HUD line, truncating to the visible width so long chat/toast text
 /// cannot spill outside the window.
@@ -166,6 +233,7 @@ struct TerrainView {
     chunks: Vec<ChunkRender>,
     material: Material,
     texture: Texture,
+    shader: Shader,
     atlas: AtlasMap,
 }
 
@@ -278,8 +346,17 @@ unsafe fn upload_chunk_mesh(data: ChunkMeshData) -> Option<ChunkRender> {
 impl TerrainView {
     unsafe fn new(seed: i64) -> Self {
         let (texture, atlas) = build_atlas();
+        let (shader, tile_loc) = load_terrain_shader(texture);
         let mut material = LoadMaterialDefault();
+        material.shader = shader;
         SetMaterialTexture(&mut material, MATERIAL_MAP_DIFFUSE, texture);
+        // tileSize = (1/cols, 1/rows, cols, rows)
+        let cols = 8.0f32;
+        let rows = ((ATLAS_TEXTURES.len() as f32) / cols).ceil();
+        let tile = [1.0/cols, 1.0/rows, cols, rows];
+        if tile_loc >= 0 {
+            SetShaderValue(shader, tile_loc, tile.as_ptr() as *const c_void, SHADER_UNIFORM_VEC4);
+        }
         let generator = WorldGen::new(seed);
         let mut chunks = Vec::new();
         for x in 0..1 {
@@ -292,7 +369,7 @@ impl TerrainView {
                 }
             }
         }
-        Self { seed, chunks, material, texture, atlas }
+        Self { seed, chunks, material, texture, shader, atlas }
     }
 
     unsafe fn unload(&mut self) {
@@ -324,6 +401,9 @@ impl TerrainView {
             drop(ManuallyDrop::into_inner(chunk.colors));
             drop(ManuallyDrop::into_inner(chunk.indices));
         }
+        UnloadShader(self.shader);
+        self.material.shader.id = 0;
+        self.material.shader.locs = std::ptr::null_mut();
         UnloadMaterial(self.material);
         UnloadTexture(self.texture);
     }

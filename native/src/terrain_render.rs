@@ -219,8 +219,8 @@ fn push_quad(
 ) {
     let base = (mesh.vertices.len() / 3) as u16;
     let verts = [p0, p1, p2, p3];
-    // Atlas-safe: map one tile across the merged quad (stretched). Proper
-    // per-block tiling needs a custom atlas shader; texcoords2 carries repeat.
+    // texcoords: atlas rect corners. texcoords2: block repeat for tiling shader.
+    // Shader computes: tileMin=floor(uv/tileSize)*tileSize; uv=tileMin+fract(uv2)*tileSize
     let uvs = [
         [uv[0], uv[3]],
         [uv[0], uv[1]],
