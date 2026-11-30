@@ -374,6 +374,31 @@
   Game/Text, interpreted block entities, signed crypto/encryption, original mob
   visuals and shipped shader parity.
 
+### 2026-11-30 — tile entities and visible entity placeholders
+
+- Java 340 Chunk Data block-entity NBT tails are now kept as generic trees
+  instead of only being validated. Coordinates come from the NBT `x/y/z` fields
+  with the chunk origin as fallback; each payload is stored in `save.rs`, exposed
+  to Lua through `game.world.getBlockEntity(position)`, and announced as a
+  `block_entity_load` event. Block changes and unloads invalidate the affected
+  tile entities, and session teardown clears them. Unknown MegaCraft tags survive
+  the NBT→JSON conversion rather than being silently discarded.
+- `entities::placeholder()` supplies clean-room box bodies (player, numeric mob
+  type and custom Lua entity) derived from the same native scale/visibility
+  state Lua can edit. The renderer draws those boxes on the World screen through
+  raylib `DrawCube`; this is deliberately **not** a claim of original mob models,
+  animations or textures, which remain blocked by the missing Horizon revision.
+- Added three host tests: Java chunk NBT payload retention with a custom tag,
+  save-layer block-entity store/clear behaviour, and a Lua `world.getBlockEntity`
+  round trip. Host suite: **85/85**.
+- Full `tools/build_all.ps1` rerun: host tests **85/85**, both native libraries,
+  Gradle `assembleDebug`, exports **10/10** both ABIs with no extras, Lua **5/5**,
+  signed parity APK, assets **1336/1336** byte-identical. Strings: arm64
+  2260/25048 shared (9.0%); armv7 2223/29995 shared (7.4%). These are coverage
+  metrics, not parity claims. Still absent: Bedrock gameplay beyond Start
+  Game/Text, semantic tile-entity behaviour, signed crypto/encryption, original
+  mob visuals and shipped shader parity.
+
 ### Current next actions
 
 1. Extend Bedrock play-session decoding beyond Start Game/Text to chunk/entity

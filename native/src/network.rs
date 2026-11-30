@@ -142,6 +142,14 @@ pub enum PlayEvent {
         z: i32,
         state: u16,
     },
+    /// A tile-entity NBT payload was stored and can be read with
+    /// `world.getBlockEntity`.
+    BlockEntity {
+        x: i32,
+        y: i32,
+        z: i32,
+        id: String,
+    },
     EntitySpawn {
         id: i64,
         kind: String,
@@ -394,6 +402,7 @@ pub fn clear_remote_world() {
     if let Ok(mut position) = REMOTE_POSITION.lock() {
         *position = None;
     }
+    crate::save::clear_block_entities();
     DIMENSION.store(0, Ordering::SeqCst);
 }
 
@@ -464,18 +473,35 @@ pub fn send_player_position(
         .is_ok()
 }
 
-fn store_remote_chunk(generation: u64, chunk: WorldChunk, block_entities: usize) {
+fn store_remote_chunk(
+    generation: u64,
+    chunk: WorldChunk,
+    block_entities: Vec<(i32, i32, i32, crate::save::Nbt)>,
+) {
     let x = chunk.x;
     let z = chunk.z;
     if let Ok(mut chunks) = REMOTE_CHUNKS.lock() {
         chunks.insert((x, z), Arc::new(chunk));
     }
-    // Block entity NBT is validated by the codec but not interpreted yet.
-    let _ = block_entities;
+    crate::save::clear_block_entities_in_chunk(x, z);
+    for (entity_x, entity_y, entity_z, nbt) in block_entities {
+        let id = nbt
+            .get("id")
+            .and_then(crate::save::Nbt::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        crate::save::set_block_entity(entity_x, entity_y, entity_z, nbt);
+        publish(
+            generation,
+            PlayEvent::BlockEntity { x: entity_x, y: entity_y, z: entity_z, id },
+        );
+    }
     publish(generation, PlayEvent::Chunk { x, z });
 }
 
 fn apply_block_change(generation: u64, change: jp::BlockChange) {
+    // Replacing a block invalidates any tile entity that used to occupy it.
+    crate::save::remove_block_entity(change.x, change.y, change.z);
     let chunk_x = change.x.div_euclid(16);
     let chunk_z = change.z.div_euclid(16);
     let local_x = change.x.rem_euclid(16);
@@ -503,6 +529,7 @@ fn apply_multi_block_change(generation: u64, change: jp::MultiBlockChange) {
     let mut dirty = false;
     if let Ok(mut chunks) = REMOTE_CHUNKS.lock() {
         for item in change.changes {
+            crate::save::remove_block_entity(item.x, item.y, item.z);
             if let Some(chunk) = chunks.get_mut(&(change.chunk_x, change.chunk_z)) {
                 let owned = Arc::make_mut(chunk);
                 owned.set_block(item.x.rem_euclid(16), item.y, item.z.rem_euclid(16), item.state);
@@ -517,6 +544,7 @@ fn apply_multi_block_change(generation: u64, change: jp::MultiBlockChange) {
 
 fn unload_remote_chunk(generation: u64, x: i32, z: i32) {
     if REMOTE_CHUNKS.lock().ok().and_then(|mut chunks| chunks.remove(&(x, z))).is_some() {
+        crate::save::clear_block_entities_in_chunk(x, z);
         publish(generation, PlayEvent::ChunkUnload { x, z });
     }
 }

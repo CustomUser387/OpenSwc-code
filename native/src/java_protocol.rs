@@ -6,7 +6,7 @@
 //! chunk palettes and block-change packets, which matches the vendored world
 //! representation. Everything here is a pure function and is host-tested.
 
-use crate::save::{block_index, WorldChunk};
+use crate::save::{block_index, Nbt, WorldChunk};
 use megacraft_worldgen::blocks::block_of;
 
 pub const PLAY: u8 = 0x20;
@@ -14,7 +14,9 @@ pub const PLAY: u8 = 0x20;
 #[derive(Debug, Clone, PartialEq)]
 pub struct JavaChunk {
     pub chunk: WorldChunk,
-    pub block_entities: usize,
+    /// World-space tile entity payloads; coordinates come from the NBT `x/y/z`
+    /// fields, with the chunk coordinates as fallback when a tag omits them.
+    pub block_entities: Vec<(i32, i32, i32, Nbt)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,14 +282,23 @@ pub fn parse_chunk_data(body: &[u8], dimension: i32) -> Result<JavaChunk, String
         chunk.biomes.copy_from_slice(biomes);
     }
 
-    // Block entities are NBT payloads after the byte array. They are skipped
-    // here but their count is reported so callers can see what was received.
+    // Block entities are length-prefixed NBT payloads after the byte array.
+    // Keep the generic tree so signs/chests and unknown MegaCraft tags are not
+    // thrown away; coordinates come from the tag or the chunk origin.
     let mut tail = Cursor::new(&body[data_end..]);
     let entities = tail.varint()?.max(0) as usize;
+    let mut block_entities = Vec::with_capacity(entities.min(1024));
     for _ in 0..entities {
         let length = tail.varint()?.max(0) as usize;
         let payload = tail.take(length)?;
-        let _ = crate::save::parse_nbt(payload).map_err(|e| e.to_string())?;
+        let nbt = crate::save::parse_nbt(payload).map_err(|e| e.to_string())?;
+        let coordinate = |key: &str| nbt.get(key).and_then(Nbt::as_i32);
+        block_entities.push((
+            coordinate("x").unwrap_or(chunk.x * 16),
+            coordinate("y").unwrap_or(0),
+            coordinate("z").unwrap_or(chunk.z * 16),
+            nbt,
+        ));
     }
 
     for z in 0..16i32 {
@@ -303,7 +314,7 @@ pub fn parse_chunk_data(body: &[u8], dimension: i32) -> Result<JavaChunk, String
         }
     }
 
-    Ok(JavaChunk { chunk, block_entities: entities })
+    Ok(JavaChunk { chunk, block_entities })
 }
 
 /// Parse `Unload Chunk` (0x1D).
@@ -637,7 +648,34 @@ mod tests {
         assert_eq!(parsed.chunk.light_at(1, 0, 0), (15, 15));
         assert_eq!(parsed.chunk.biomes[0], 5);
         assert_eq!(parsed.chunk.height_map[0], 1);
-        assert_eq!(parsed.block_entities, 0);
+        assert!(parsed.block_entities.is_empty());
+    }
+
+    #[test]
+    fn chunk_data_keeps_block_entity_nbt() {
+        use crate::save::{write_nbt, Nbt};
+        use std::collections::BTreeMap;
+
+        let tag = Nbt::Compound(BTreeMap::from([
+            ("id".to_owned(), Nbt::String("minecraft:sign".to_owned())),
+            ("x".to_owned(), Nbt::Int(48)),
+            ("y".to_owned(), Nbt::Int(64)),
+            ("z".to_owned(), Nbt::Int(-60)),
+            ("MegaCraftCustom".to_owned(), Nbt::Byte(7)),
+        ]));
+        let payload = write_nbt("", &tag);
+        let mut packet = test_chunk_packet(4, &[0, 0x11, 0x20], 0);
+        packet.pop(); // trailing varint 0 from the shared helper
+        packet.extend_from_slice(&encode_varint(1));
+        packet.extend_from_slice(&encode_varint(payload.len() as i32));
+        packet.extend_from_slice(&payload);
+
+        let parsed = parse_chunk_data(&packet, 0).expect("chunk with tile entity");
+        assert_eq!(parsed.block_entities.len(), 1);
+        let (x, y, z, nbt) = &parsed.block_entities[0];
+        assert_eq!((*x, *y, *z), (48, 64, -60));
+        assert_eq!(nbt.get("id").and_then(Nbt::as_str), Some("minecraft:sign"));
+        assert_eq!(nbt.get("MegaCraftCustom"), Some(&Nbt::Byte(7)));
     }
 
     #[test]

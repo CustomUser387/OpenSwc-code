@@ -211,6 +211,33 @@ pub fn clear() {
     guard.next = 0;
 }
 
+/// Clean-room placeholder body for renderer output. Original mob models and
+/// animations are unavailable, so this only distinguishes players, numeric mob
+/// registry types and Lua-defined entities without claiming visual parity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placeholder {
+    pub size: [f32; 3],
+    pub color: [u8; 4],
+}
+
+pub fn placeholder(kind: &str, scale: [f32; 3]) -> Placeholder {
+    let (base, color) = if kind == "player" {
+        ([0.6, 1.8, 0.6], [64, 116, 196, 255])
+    } else if kind.starts_with("mob:") {
+        ([0.8, 0.9, 0.8], [96, 168, 96, 255])
+    } else {
+        ([0.6, 0.6, 0.6], [168, 168, 176, 255])
+    };
+    Placeholder {
+        size: [
+            base[0] * scale[0].max(0.1),
+            base[1] * scale[1].max(0.1),
+            base[2] * scale[2].max(0.1),
+        ],
+        color,
+    }
+}
+
 #[cfg(test)]
 pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -249,5 +276,29 @@ mod tests {
         assert!(remove(id));
         assert!(get(id).is_none());
         assert!(all().is_empty());
+    }
+
+    #[test]
+    fn placeholder_bodies_distinguish_players_mobs_and_custom_entities() {
+        let player = placeholder("player", [1.0, 1.0, 1.0]);
+        let mob = placeholder("mob:54", [1.0, 1.0, 1.0]);
+        let custom = placeholder("item", [1.0, 1.0, 1.0]);
+        assert_eq!(player.size, [0.6, 1.8, 0.6]);
+        assert_eq!(mob.size, [0.8, 0.9, 0.8]);
+        assert_eq!(custom.size, [0.6, 0.6, 0.6]);
+        assert_ne!(player.color, mob.color);
+        assert_ne!(mob.color, custom.color);
+    }
+
+    #[test]
+    fn placeholder_bodies_scale_with_a_degenerate_guard() {
+        let scaled = placeholder("player", [0.5, 2.0, 0.5]);
+        for (actual, expected) in scaled.size.iter().zip([0.3, 3.6, 0.3]) {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        }
+        let floor = placeholder("mob:0", [0.0, 0.0, 0.0]);
+        for (actual, expected) in floor.size.iter().zip([0.08, 0.09, 0.08]) {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        }
     }
 }

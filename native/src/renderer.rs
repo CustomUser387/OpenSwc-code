@@ -37,7 +37,7 @@ impl Matrix {
 struct Camera3D { camera_type: c_int, position: Vector3, target: Vector3, up: Vector3, fov: f32, projection: c_int, near_plane: f32, far_plane: f32 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Color { r: u8, g: u8, b: u8, a: u8 }
 
 #[repr(C)]
@@ -105,6 +105,7 @@ extern "C" {
     fn DrawRectangle(x: c_int, y: c_int, width: c_int, height: c_int, color: Color);
     fn BeginMode3D(camera: Camera3D);
     fn EndMode3D();
+    fn DrawCube(position: Vector3, width: f32, height: f32, depth: f32, color: Color);
     fn GetFrameTime() -> f32;
     fn IsKeyPressed(key: c_int) -> c_int;
     fn IsKeyDown(key: c_int) -> c_int;
@@ -695,6 +696,29 @@ unsafe fn apply_environment(terrain: &TerrainView) {
     }
 }
 
+/// Draw clean-room placeholder bodies for registry entities. Original mob
+/// models/animations are still blocked, so these boxes only make server-
+/// authoritative players/mobs visible rather than claiming visual parity.
+unsafe fn draw_entities() {
+    if crate::ui::current_screen() != crate::ui::Screen::World {
+        return;
+    }
+    for entity in crate::entities::all() {
+        if !entity.visible {
+            continue;
+        }
+        let body = crate::entities::placeholder(&entity.kind, entity.scale);
+        // Registry positions are feet coordinates; raylib cubes are centred.
+        let centre = Vector3 {
+            x: entity.position[0],
+            y: entity.position[1] + body.size[1] * 0.5,
+            z: entity.position[2],
+        };
+        let [r, g, b, a] = body.color;
+        DrawCube(centre, body.size[0], body.size[1], body.size[2], Color { r, g, b, a });
+    }
+}
+
 unsafe fn draw_terrain(terrain: &TerrainView) {
     apply_environment(terrain);
     if terrain.chunks.is_empty() {
@@ -739,6 +763,7 @@ unsafe fn draw_terrain(terrain: &TerrainView) {
         m.m14 = (*cz * 16) as f32;
         DrawMesh(chunk.mesh, terrain.material, m);
     }
+    draw_entities();
     EndMode3D();
 }
 
@@ -940,6 +965,17 @@ fn pump_network(terrain: &mut TerrainView) {
                         ("y", crate::events::Field::Number(y as f64)),
                         ("z", crate::events::Field::Number(z as f64)),
                         ("state", crate::events::Field::Number(state as f64)),
+                    ],
+                );
+            }
+            PlayEvent::BlockEntity { x, y, z, id } => {
+                crate::events::emit(
+                    "block_entity_load",
+                    &[
+                        ("x", crate::events::Field::Number(x as f64)),
+                        ("y", crate::events::Field::Number(y as f64)),
+                        ("z", crate::events::Field::Number(z as f64)),
+                        ("id", crate::events::Field::from(id.as_str())),
                     ],
                 );
             }

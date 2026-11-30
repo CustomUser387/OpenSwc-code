@@ -87,10 +87,10 @@ each session.
 | Dynamic exports, arm64-v8a | **10/10** (9 JNI + `ANativeActivity_onCreate`), no extras |
 | Dynamic exports, armeabi-v7a | **10/10**, no extras |
 | Lua 5.4.9 `luac -p` | **5/5** modules parse |
-| Host unit tests | **80/80** pass: Lua VM + 145-function `g.*` surface, RakNet offline handshake/reliable frames, Java login/join/chat codecs with a live loopback session (outbound Chat 0x01, inbound Chat 0x0F, local entity id), Bedrock reply2/ACK/login/zlib handshake with a local UDP peer plus Start Game/Text codecs, protocol-340 chunk/entity/movement/time codecs and a live loopback session that stores a server chunk, sends Keep Alive/Teleport replies and movement, sounds.json/positional audio, NBT/Anvil/JSON saves, Cuberite prefab loader, worldgen surface cubes, greedy terrain mesh culling/determinism, structure-edit mesh reflection and baked voxel light, player movement/ground collision/look clamping, lighting/fog/day/weather parameters,
-  events/chat/storage/settings/entities, localized menus, persisted Multiplayer address list and Lua widget/window/container bindings |
-| Printable strings, arm64 stub | 2263 of 25 048 (9.0%); rebuilt side contains 13 153 strings |
-| Printable strings, armv7 stub | 2219 of 29 995 (7.4%); rebuilt side contains 13 462 strings |
+| Host unit tests | **85/85** pass: Lua VM + 145-function `g.*` surface, RakNet offline handshake/reliable frames, Java login/join/chat codecs with a live loopback session (outbound Chat 0x01, inbound Chat 0x0F, local entity id), Bedrock reply2/ACK/login/zlib handshake with a local UDP peer plus Start Game/Text codecs, protocol-340 chunk/entity/movement/time codecs and a live loopback session that stores a server chunk, sends Keep Alive/Teleport replies and movement, sounds.json/positional audio, NBT/Anvil/JSON saves, Cuberite prefab loader, worldgen surface cubes, greedy terrain mesh culling/determinism, structure-edit mesh reflection and baked voxel light, player movement/ground collision/look clamping, lighting/fog/day/weather parameters,
+  events/chat/storage/settings/entities, block-entity NBT storage/Lua reads, clean-room entity placeholder shapes, localized menus, persisted Multiplayer address list and Lua widget/window/container bindings |
+| Printable strings, arm64 stub | 2260 of 25 048 (9.0%); rebuilt side contains 13 158 strings |
+| Printable strings, armv7 stub | 2223 of 29 995 (7.4%); rebuilt side contains 13 481 strings |
 
 The low string retention is expected: only the launcher, JNI surface, lifecycle
 glue, worldgen and Lua source are present; engine strings, localized UI text and
@@ -98,8 +98,9 @@ command help still live only in the original `.so`. It is tracked as a coverage
 metric by `tools/compare_strings.py`, not presented as parity.
 
 Behaviour parity for connected play is deliberately bounded: Java protocol 340
-chunk columns, light/biomes, block changes, unloads, keep-alive, time and basic
-entity identity/movement are decoded and rendered as a live subset. Bedrock
-gameplay beyond Start Game/Text, interpreted block entities, signed JWT/ECDH
+chunk columns, light/biomes, parsed generic tile-entity NBT, block changes,
+unloads, keep-alive, time and basic entity identity/movement are decoded and
+rendered as a live subset. Bedrock gameplay beyond Start Game/Text, semantic
+tile-entity behaviour, signed JWT/ECDH
 crypto, encrypted Java sessions, original mob visuals and shipped shader parity
 are **not** claimed.

@@ -805,6 +805,14 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                 lua_createtable(L, 0, 0);
             }
         }
+        "world.getBlockEntity" => {
+            let entity = lua_block_position(L, 1)
+                .and_then(|(x, y, z)| crate::save::block_entity(x, y, z));
+            match entity {
+                Some(value) => push_json(L, &crate::save::nbt_to_json(&value)),
+                None => lua_createtable(L, 0, 0),
+            }
+        }
         "world.setBlock" => {
             let mut ok = false;
             if let Some((x, y, z)) = lua_block_position(L, 1) {
@@ -1292,6 +1300,36 @@ mod tests {
         assert_eq!(env.rain_amount, 1.0);
         crate::save::set_raining(false);
         crate::save::set_world_time(1_000);
+    }
+
+    #[test]
+    fn lua_world_block_entity_reads_saved_nbt() {
+        use crate::lua_vm::LuaVm;
+        use std::collections::BTreeMap;
+
+        crate::save::clear_block_entities();
+        crate::save::set_block_entity(
+            4,
+            70,
+            9,
+            crate::save::Nbt::Compound(BTreeMap::from([
+                ("id".to_owned(), crate::save::Nbt::String("minecraft:chest".to_owned())),
+                ("locked".to_owned(), crate::save::Nbt::Byte(1)),
+            ])),
+        );
+        let vm = LuaVm::new().expect("Lua state");
+        vm.load_api().expect("recovered API loads");
+        vm.exec(
+            r#"
+            local entity = game.world.getBlockEntity({x = 4, y = 70, z = 9})
+            assert(entity.id == "minecraft:chest")
+            assert(entity.locked == 1)
+            local missing = game.world.getBlockEntity({x = 0, y = 0, z = 0})
+            assert(next(missing) == nil)
+            "#,
+        )
+        .expect("world.getBlockEntity binding");
+        crate::save::clear_block_entities();
     }
 
     #[test]

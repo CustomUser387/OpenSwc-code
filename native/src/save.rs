@@ -158,6 +158,64 @@ impl Nbt {
     }
 }
 
+/// Block-entity payloads parsed from Chunk Data NBT. They remain generic trees
+/// so unknown MegaCraft tags survive; Lua reads them through `nbt_to_json`.
+static BLOCK_ENTITIES: std::sync::Mutex<BTreeMap<(i32, i32, i32), Nbt>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+pub fn set_block_entity(x: i32, y: i32, z: i32, value: Nbt) -> Option<Nbt> {
+    BLOCK_ENTITIES
+        .lock()
+        .ok()
+        .and_then(|mut entities| entities.insert((x, y, z), value))
+}
+
+pub fn block_entity(x: i32, y: i32, z: i32) -> Option<Nbt> {
+    BLOCK_ENTITIES.lock().ok()?.get(&(x, y, z)).cloned()
+}
+
+pub fn remove_block_entity(x: i32, y: i32, z: i32) -> Option<Nbt> {
+    BLOCK_ENTITIES.lock().ok()?.remove(&(x, y, z))
+}
+
+pub fn clear_block_entities() {
+    if let Ok(mut entities) = BLOCK_ENTITIES.lock() {
+        entities.clear();
+    }
+}
+
+/// Drop tile entities belonging to one unloaded chunk column.
+pub fn clear_block_entities_in_chunk(chunk_x: i32, chunk_z: i32) {
+    if let Ok(mut entities) = BLOCK_ENTITIES.lock() {
+        entities.retain(|(x, _, z), _| {
+            x.div_euclid(16) != chunk_x || z.div_euclid(16) != chunk_z
+        });
+    }
+}
+
+/// Convert a generic NBT tree to the JSON shape used by the Lua API. Arrays of
+/// numbers and nested compounds keep their structure; longs lose precision
+/// beyond 2^53, which is acceptable for the 32-bit coordinates/items used here.
+pub fn nbt_to_json(value: &Nbt) -> Json {
+    match value {
+        Nbt::End => Json::Null,
+        Nbt::Byte(number) => Json::Number(*number as f64),
+        Nbt::Short(number) => Json::Number(*number as f64),
+        Nbt::Int(number) => Json::Number(*number as f64),
+        Nbt::Long(number) => Json::Number(*number as f64),
+        Nbt::Float(number) => Json::Number(*number as f64),
+        Nbt::Double(number) => Json::Number(*number),
+        Nbt::String(text) => Json::String(text.clone()),
+        Nbt::ByteArray(bytes) => Json::Array(bytes.iter().map(|byte| Json::Number(*byte as f64)).collect()),
+        Nbt::IntArray(values) => Json::Array(values.iter().map(|value| Json::Number(*value as f64)).collect()),
+        Nbt::LongArray(values) => Json::Array(values.iter().map(|value| Json::Number(*value as f64)).collect()),
+        Nbt::List(values) => Json::Array(values.iter().map(nbt_to_json).collect()),
+        Nbt::Compound(map) => Json::Object(
+            map.iter().map(|(key, value)| (key.clone(), nbt_to_json(value))).collect(),
+        ),
+    }
+}
+
 fn be_i16(data: &[u8]) -> i16 {
     i16::from_be_bytes([data[0], data[1]])
 }
@@ -1037,6 +1095,27 @@ mod tests {
         let root = Nbt::Compound(level);
         let bytes = write_nbt("", &root);
         assert_eq!(parse_nbt(&bytes).expect("round trip"), root);
+    }
+
+    #[test]
+    fn block_entities_round_trip_and_clear_by_chunk() {
+        clear_block_entities();
+        let tag = Nbt::Compound(BTreeMap::from([
+            ("id".to_owned(), Nbt::String("minecraft:chest".to_owned())),
+            ("locked".to_owned(), Nbt::Byte(1)),
+        ]));
+        assert!(set_block_entity(48, 64, -60, tag.clone()).is_none());
+        assert_eq!(block_entity(48, 64, -60), Some(tag.clone()));
+
+        let json = nbt_to_json(&tag);
+        assert_eq!(json.get("id").and_then(Json::as_str), Some("minecraft:chest"));
+        assert_eq!(json.get("locked").and_then(Json::as_f64), Some(1.0));
+
+        clear_block_entities_in_chunk(3, -4);
+        assert!(block_entity(48, 64, -60).is_none());
+        set_block_entity(48, 64, -60, tag);
+        clear_block_entities();
+        assert!(block_entity(48, 64, -60).is_none());
     }
 
     #[test]
