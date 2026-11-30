@@ -88,10 +88,12 @@ Lua VM alive, emits `tick` each frame, draws Main/Worlds/Multiplayer/Settings/Wo
 menus with keyboard and JNI navigation, persists the chosen locale, and shows the
 latest chat/toast line. World changes and app shutdown emit
 `world_leave`/`world_enter`/`lifecycle_disable`; completed network probes emit
-`network_status`. Full Lua-defined widget/window drawing, mob AI/models,
-encrypted sessions and gameplay packets are still missing; greedy meshes and a
+`network_status`. Lua-defined HUD widgets, windows and containers now have
+native storage, fluent button handles, renderer drawing, keyboard selection and
+Lua action events; touch/pointer input, shipped UI atlases, mob AI/models,
+encrypted sessions and gameplay packets are still missing. Greedy meshes and a
 clean-room subset of the shipped shader uniforms are wired. The repaired Java
 launcher compiles all 102 derived sources with the original JNI descriptors.
-Host suite: **62/62** tests pass; both ABIs keep exactly 10 dynamic exports;
+Host suite: **65/65** tests pass; both ABIs keep exactly 10 dynamic exports;
 full `tools/build_all.ps1` is green. See `docs/COVERAGE.md` and
 `docs/JAVA_RECOVERY.md`.

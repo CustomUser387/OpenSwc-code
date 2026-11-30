@@ -23,6 +23,7 @@ mod localization;
 mod settings;
 mod terrain_render;
 mod ui;
+mod widgets;
 #[cfg(target_os = "android")]
 mod renderer;
 mod lua_vm;

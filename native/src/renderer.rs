@@ -273,6 +273,145 @@ unsafe fn draw_centered(text: &str, y: c_int, width: c_int, size: c_int) {
     }
 }
 
+unsafe fn draw_text_clipped(
+    text: &str,
+    x: c_int,
+    y: c_int,
+    max_width: c_int,
+    size: c_int,
+    color: Color,
+) {
+    let capacity = (max_width.max(0) as usize) / (size.max(1) as usize / 2 + 1);
+    let line: String = text.replace('\0', "").chars().take(capacity).collect();
+    if let Ok(line) = CString::new(line) {
+        DrawText(line.as_ptr(), x, y, size, color);
+    }
+}
+
+fn widget_color(color: [u8; 4]) -> Color {
+    Color { r: color[0], g: color[1], b: color[2], a: color[3] }
+}
+
+/// Normalized widget coordinates (`0.0..=1.0`) are scaled by the window size;
+/// larger values are treated as pixel offsets, matching the recovered Lua UI
+/// builders where `setPosition(.85, .4)` is a screen fraction.
+fn widget_rect(widget: &crate::widgets::Widget, width: c_int, height: c_int) -> Rectangle {
+    let scale = |value: f32, extent: c_int| {
+        if value.abs() <= 1.0 { value * extent as f32 } else { value }
+    };
+    let w = scale(widget.width, width).max(1.0);
+    let h = scale(widget.height, height).max(1.0);
+    Rectangle {
+        x: scale(widget.x, width).clamp(0.0, (width as f32 - w).max(0.0)),
+        y: scale(widget.y, height).clamp(0.0, (height as f32 - h).max(0.0)),
+        width: w,
+        height: h,
+    }
+}
+
+unsafe fn draw_widget(
+    widget: &crate::widgets::Widget,
+    rect: Rectangle,
+    highlighted: bool,
+    white: Color,
+) {
+    let x = rect.x as c_int;
+    let y = rect.y as c_int;
+    let w = rect.width as c_int;
+    let h = rect.height as c_int;
+    let color = widget_color(widget.color);
+    match widget.kind.as_str() {
+        "panel" | "rect" | "image" => {
+            DrawRectangle(x, y, w, h, color);
+        }
+        "button" => {
+            let background = if highlighted {
+                Color { r: color.r.saturating_add(48), g: color.g.saturating_add(48), b: color.b.saturating_add(48), a: color.a }
+            } else {
+                color
+            };
+            DrawRectangle(x, y, w, h, background);
+            draw_text_clipped(
+                &widget.text,
+                x + 6,
+                y + (h - 16).max(2) / 2,
+                (w - 12).max(0),
+                14,
+                white,
+            );
+        }
+        "progress" | "bar" | "slider" => {
+            DrawRectangle(x, y, w, h, Color { r: 24, g: 28, b: 34, a: 210 });
+            let span = (widget.max - widget.min).abs().max(f32::EPSILON);
+            let ratio = ((widget.value - widget.min) / span).clamp(0.0, 1.0);
+            DrawRectangle(x, y, (w as f32 * ratio) as c_int, h, color);
+        }
+        "text" | "label" | _ => {
+            draw_text_clipped(&widget.text, x + 2, y + 2, (w - 4).max(0), 14, white);
+        }
+    }
+}
+
+unsafe fn draw_hud_widgets(width: c_int, height: c_int) {
+    let widgets = crate::widgets::hud_snapshot();
+    if widgets.is_empty() {
+        return;
+    }
+    let white = Color { r: 255, g: 255, b: 255, a: 255 };
+    let selection = crate::widgets::activate_hud_button();
+    for widget in &widgets {
+        let highlighted = selection.as_deref() == Some(widget.id.as_str());
+        draw_widget(widget, widget_rect(widget, width, height), highlighted, white);
+    }
+}
+
+unsafe fn draw_open_window(width: c_int, height: c_int) {
+    let Some(snapshot) = crate::widgets::open_window_snapshot() else { return };
+    let white = Color { r: 255, g: 255, b: 255, a: 255 };
+    let panel_w = snapshot.width.min(width.saturating_sub(16) as f32).max(120.0);
+    let panel_h = snapshot.height.min(height.saturating_sub(16) as f32).max(80.0);
+    let panel_x = ((width as f32 - panel_w) * 0.5).max(4.0);
+    let panel_y = ((height as f32 - panel_h) * 0.5).max(4.0);
+    DrawRectangle(
+        panel_x as c_int,
+        panel_y as c_int,
+        panel_w as c_int,
+        panel_h as c_int,
+        Color { r: 12, g: 16, b: 22, a: 230 },
+    );
+    draw_text_clipped(
+        &snapshot.title,
+        panel_x as c_int + 12,
+        panel_y as c_int + 10,
+        (panel_w - 24.0) as c_int,
+        18,
+        white,
+    );
+    let interactive: Vec<&crate::widgets::Widget> = snapshot
+        .elements
+        .iter()
+        .filter(|widget| widget.visible && widget.enabled)
+        .filter(|widget| matches!(widget.kind.as_str(), "button" | "toggle" | "slider" | "progress"))
+        .collect();
+    for (index, widget) in snapshot.elements.iter().enumerate() {
+        let y = panel_y + 36.0 + index as f32 * 30.0;
+        if y + 24.0 > panel_y + panel_h - 6.0 {
+            break;
+        }
+        let rect = Rectangle {
+            x: panel_x + 12.0,
+            y,
+            width: panel_w - 24.0,
+            height: 24.0,
+        };
+        let highlighted = interactive
+            .get(snapshot.selection)
+            .map(|selected| selected.id == widget.id)
+            .unwrap_or(false);
+        draw_widget(widget, rect, highlighted, white);
+    }
+}
+
 use std::mem::ManuallyDrop;
 
 struct ChunkRender {
@@ -588,8 +727,51 @@ unsafe fn draw_menu(width: c_int, height: c_int) {
 /// keys so movement is smooth between frames.
 unsafe fn poll_keyboard() -> crate::player::Controls {
     if crate::ui::current_screen() == crate::ui::Screen::World {
+        let window_open = crate::widgets::open_window_snapshot().is_some();
+        if IsKeyPressed(KEY_UP) != 0 {
+            if window_open {
+                crate::widgets::move_selection(-1);
+            } else {
+                crate::widgets::move_hud_selection(-1);
+            }
+        }
+        if IsKeyPressed(KEY_DOWN) != 0 {
+            if window_open {
+                crate::widgets::move_selection(1);
+            } else {
+                crate::widgets::move_hud_selection(1);
+            }
+        }
+        if IsKeyPressed(KEY_ENTER) != 0 {
+            if window_open {
+                if let Some((id, element, value)) = crate::widgets::activate_selection() {
+                    crate::events::emit(
+                        "window_action",
+                        &[
+                            ("id", crate::events::Field::from(id.as_str())),
+                            ("element", crate::events::Field::from(element.as_str())),
+                            ("value", crate::events::Field::Number(value as f64)),
+                        ],
+                    );
+                }
+            } else if let Some(id) = crate::widgets::activate_hud_button() {
+                crate::events::emit(&format!("ui_button_press.{id}"), &[]);
+            }
+        }
         if IsKeyPressed(KEY_ESCAPE) != 0 {
-            crate::ui::back();
+            if window_open {
+                if let Some(id) = crate::widgets::close_open_container() {
+                    crate::events::emit(
+                        "container_close",
+                        &[("id", crate::events::Field::from(id.as_str()))],
+                    );
+                }
+            } else {
+                crate::ui::back();
+            }
+        }
+        if window_open {
+            return crate::player::Controls::default();
         }
         crate::player::Controls {
             forward: IsKeyDown(KEY_W) != 0 || IsKeyDown(KEY_UP) != 0,
@@ -734,6 +916,8 @@ pub fn run() -> c_int {
             } else if let Some(line) = crate::chat::lines().last() {
                 draw_line(line, 12, 52, width);
             }
+            draw_hud_widgets(width, height);
+            draw_open_window(width, height);
             if let Some(toast) = crate::ui::recent().last() {
                 draw_line(toast, 12, height.saturating_sub(28), width);
             }

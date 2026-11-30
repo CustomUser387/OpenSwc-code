@@ -24,6 +24,9 @@ use megacraft_worldgen::populate::world::Section;
 use megacraft_worldgen::populate::PopChunk;
 use megacraft_worldgen::{Chunk, ChunkGenerator};
 
+#[cfg(test)]
+pub static WORLD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use crate::json::Json;
 
 const SECTOR: usize = 4096;
@@ -901,6 +904,13 @@ fn active_slot() -> &'static std::sync::Mutex<Option<String>> {
 pub fn activate_world(id: &str) {
     if let Ok(mut active) = active_slot().lock() {
         *active = Some(id.to_owned());
+    }
+}
+
+/// Clear the active world id. Used by tests and by explicit world teardown.
+pub fn clear_active_world() {
+    if let Ok(mut active) = active_slot().lock() {
+        *active = None;
     }
 }
 

@@ -17,6 +17,7 @@ const LUA_TBOOLEAN: c_int = 1;
 const LUA_TNUMBER: c_int = 3;
 const LUA_TSTRING: c_int = 4;
 const LUA_TTABLE: c_int = 5;
+const LUA_TFUNCTION: c_int = 6;
 
 type LuaState = c_void;
 
@@ -304,6 +305,71 @@ unsafe fn make_handle(L: *mut LuaState) {
     lua_pushcclosure(L, Some(universal_index), 0);
     lua_setfield(L, -2, index.as_ptr());
     lua_setmetatable(L, -2);
+}
+
+unsafe fn push_text(L: *mut LuaState, value: &str) {
+    lua_pushlstring(L, value.as_ptr() as *const c_char, value.len());
+}
+
+/// Mutable handle returned by `g.ui.button`/`g.ui.gameButton`. The methods
+/// mirror the fluent setters used by `pocketmine.ui`; unknown methods simply
+/// return the handle so chained Lua builders keep working.
+unsafe extern "C" fn button_handle_method(L: *mut LuaState) -> c_int {
+    use crate::json::Json;
+
+    let method = value_string(L, UPVALUE_1).unwrap_or_default();
+    let id = table_string(L, 1, "id").unwrap_or_default();
+    let mut patch = std::collections::BTreeMap::new();
+    match method.as_str() {
+        "setVisible" | "setEnabled" => {
+            let key = if method == "setVisible" { "visible" } else { "enabled" };
+            patch.insert(key.to_owned(), Json::Bool(lua_toboolean(L, 2) != 0));
+        }
+        "setLabel" => {
+            patch.insert("text".to_owned(), Json::String(value_string(L, 2).unwrap_or_default()));
+        }
+        "setTexture" => {
+            patch.insert("texture".to_owned(), Json::String(value_string(L, 2).unwrap_or_default()));
+        }
+        "setPressedTexture" => {
+            patch.insert("pressed_texture".to_owned(), Json::String(value_string(L, 2).unwrap_or_default()));
+        }
+        "setStyle" => {
+            patch.insert("style".to_owned(), Json::String(value_string(L, 2).unwrap_or_default()));
+        }
+        "setFontSize" => {
+            patch.insert("font_size".to_owned(), Json::Number(lua_tonumberx(L, 2, ptr::null_mut())));
+        }
+        "setPosition" => {
+            patch.insert("x".to_owned(), Json::Number(lua_tonumberx(L, 2, ptr::null_mut())));
+            patch.insert("y".to_owned(), Json::Number(lua_tonumberx(L, 3, ptr::null_mut())));
+        }
+        "setSize" => {
+            patch.insert("width".to_owned(), Json::Number(lua_tonumberx(L, 2, ptr::null_mut())));
+            patch.insert("height".to_owned(), Json::Number(lua_tonumberx(L, 3, ptr::null_mut())));
+        }
+        _ => {}
+    }
+    if !patch.is_empty() {
+        crate::widgets::update_hud_widget(&id, &Json::Object(patch));
+    }
+    lua_pushvalue(L, 1);
+    1
+}
+
+unsafe fn make_button_handle(L: *mut LuaState, id: &str) {
+    lua_createtable(L, 0, 0);
+    let handle = lua_gettop(L);
+    set_string(L, "id", id);
+    for method in [
+        "setVisible", "setEnabled", "setLabel", "setTexture", "setPressedTexture",
+        "setStyle", "setFontSize", "setPosition", "setSize",
+    ] {
+        let name = cstr(method);
+        lua_pushlstring(L, name.as_ptr(), method.len());
+        lua_pushcclosure(L, Some(button_handle_method), 1);
+        lua_setfield(L, handle, name.as_ptr());
+    }
 }
 
 fn is_boolean(name: &str) -> bool {
@@ -764,6 +830,86 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
         "resources.readJson" | "effects.get" | "inventory.getEnchantments" => {
             lua_createtable(L, 0, 0);
         }
+        "ui.button" | "ui.gameButton" => {
+            let mut value = lua_json(L, 1);
+            if let crate::json::Json::Object(ref mut map) = value {
+                map.insert(
+                    "type".to_owned(),
+                    crate::json::Json::String("button".to_owned()),
+                );
+            }
+            let id = crate::widgets::register_hud_widget(&value);
+            let base = lua_gettop(L);
+            let on_press = cstr("onPress");
+            lua_getfield(L, 1, on_press.as_ptr());
+            if lua_type(L, -1) == LUA_TFUNCTION {
+                crate::events::register_listener(
+                    L,
+                    &format!("ui_button_press.{id}"),
+                    -1,
+                    0,
+                );
+            }
+            lua_settop(L, base);
+            make_button_handle(L, &id);
+        }
+        "hud.widget" => {
+            let id = crate::widgets::register_hud_widget(&lua_json(L, 1));
+            push_text(L, &id);
+        }
+        "hud.updateWidget" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            lua_pushboolean(L, crate::widgets::update_hud_widget(&id, &lua_json(L, 2)) as c_int);
+        }
+        "hud.removeWidget" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            lua_pushboolean(L, crate::widgets::remove_hud_widget(&id) as c_int);
+        }
+        "windows.register" => {
+            let id = crate::widgets::register_window(&lua_json(L, 1));
+            push_text(L, &id);
+        }
+        "windows.update" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            lua_pushboolean(L, crate::widgets::update_window(&id, &lua_json(L, 2)) as c_int);
+        }
+        "containers.register" => {
+            let id = crate::widgets::register_container(&lua_json(L, 1));
+            push_text(L, &id);
+        }
+        "containers.open" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            lua_pushboolean(L, crate::widgets::open_container(&id) as c_int);
+        }
+        "containers.close" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            let closed = crate::widgets::close_container(&id);
+            if closed {
+                crate::events::emit(
+                    "container_close",
+                    &[("id", crate::events::Field::from(id.as_str()))],
+                );
+            }
+            lua_pushboolean(L, closed as c_int);
+        }
+        "containers.get" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            push_json(L, &crate::widgets::container_json(&id));
+        }
+        "containers.set" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            let items = match lua_json(L, 2) {
+                crate::json::Json::Array(items) => items,
+                value => vec![value],
+            };
+            lua_pushboolean(L, crate::widgets::set_container(&id, &items) as c_int);
+        }
+        "containers.take" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            let slot = lua_tonumberx(L, 2, ptr::null_mut()).max(0.0) as usize;
+            let count = lua_tonumberx(L, 3, ptr::null_mut()) as i32;
+            lua_pushnumber(L, crate::widgets::take_container_item(&id, slot, count) as f64);
+        }
         _ if is_handle(full_name) => make_handle(L),
         _ if is_boolean(full_name) => lua_pushboolean(L, 0),
         _ if is_number(full_name) => lua_pushnumber(L, 0.0),
@@ -853,6 +999,72 @@ mod tests {
         .unwrap();
         assert!(!crate::chat::send("/probe alpha"));
         vm.exec("assert(command_args[1] == 'alpha')").unwrap();
+    }
+
+    #[test]
+    fn lua_ui_definitions_drive_native_widgets_and_windows() {
+        use crate::lua_vm::LuaVm;
+
+        let _guard = crate::widgets::WIDGET_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _world_guard = crate::save::WORLD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::save::clear_active_world();
+        let vm = LuaVm::new().expect("Lua state");
+        vm.load_api().expect("recovered API loads");
+        vm.exec(
+            r#"
+            local pm = require("pocketmine")
+            ui_probe = pm.PluginBase("ui-probe")
+            ui_probe:__megacraft_bootstrap()
+            local ui = ui_probe:getUi()
+            game.worlds.register{id = "ui_probe_world", name = "UI Probe", seed = 403}
+            local label = ui:add(pm.Label("ui_probe_label", "Health"):setPosition(.5, .6))
+            assert(label:getText() == "Health")
+            local button = ui:addButton(pm.Button("ui_probe_button", "Press"):onClick(function()
+                hud_clicked = true
+            end))
+            assert(button:setVisible(false):isVisible() == false)
+            button:setVisible(true)
+            local definition = pm.WindowDefinition("ui_probe_window", "Inventory", 220, 140)
+            definition:add(pm.Button("ui_probe_ok", "OK"):onClick(function()
+                window_clicked = true
+            end))
+            local window = ui:createWindow(definition)
+            assert(window:open() == true and window:isOpen() == true)
+            "#,
+        )
+        .expect("recovered UI API drives native widgets");
+
+        let hud = crate::widgets::hud_snapshot();
+        assert!(hud.iter().any(|widget| widget.id == "ui_probe_label" && widget.text == "Health"));
+        assert!(hud.iter().any(|widget| widget.id == "ui_probe_button" && widget.visible));
+        let snapshot = crate::widgets::open_window_snapshot().expect("open Lua window");
+        assert_eq!(snapshot.title, "Inventory");
+        assert!(snapshot.elements.iter().any(|widget| widget.id == "ui_probe_ok"));
+        let (container, element, value) = crate::widgets::activate_selection().expect("window action");
+        assert_eq!(container, "ui_probe_window_instance");
+        assert_eq!(element, "ui_probe_ok");
+        assert_eq!(value, 1.0);
+        crate::events::emit(
+            "window_action",
+            &[
+                ("id", crate::events::Field::from(container.as_str())),
+                ("element", crate::events::Field::from(element.as_str())),
+                ("value", crate::events::Field::Number(value as f64)),
+            ],
+        );
+        vm.exec("assert(window_clicked == true)").unwrap();
+
+        let button = crate::widgets::activate_hud_button().expect("HUD button");
+        assert_eq!(button, "ui_probe_button");
+        crate::events::emit(&format!("ui_button_press.{button}"), &[]);
+        vm.exec("assert(hud_clicked == true)").unwrap();
+
+        assert!(crate::widgets::close_container(&container));
+        assert!(crate::widgets::open_window_snapshot().is_none());
     }
 
     #[test]

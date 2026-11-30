@@ -292,12 +292,26 @@
   byte-identical. Strings: arm64 2260/25048 shared (9.0%); armv7 2210/29995
   shared (7.4%).
 
+- Added native storage and rendering for Lua-defined UI in `widgets.rs`,
+  `game_bindings.rs` and `renderer.rs`. `g.ui.button/gameButton` now return a
+  fluent mutable handle and register `onPress` under `ui_button_press.<id>`;
+  `g.hud.widget/updateWidget/removeWidget`, `g.windows.register/update` and
+  `g.containers.register/open/close/get/set/take` keep real state. The renderer
+  draws visible HUD widgets, the active window and highlight; Up/Down/Enter/
+  Escape dispatch `ui_button_press`, `window_action` and `container_close`.
+  Touch/pointer input and shipped UI atlases remain unported.
+- Full `tools/build_all.ps1` rerun after the Lua widget change: host tests
+  **65/65**, both native libs build, Gradle `assembleDebug` succeeds, exports
+  **10/10** both ABIs, Lua **5/5**, signed APK and assets **1336/1336**
+  byte-identical. Strings: arm64 2262/25048 shared (9.0%); armv7 2215/29995
+  shared (7.4%).
+
 ### Current next actions
 
 1. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (fog, daylight,
    water, dynamic lights) into the custom terrain shader where feasible.
 2. Add signed Bedrock JWT/ECDH, encrypted Java sessions and gameplay
    packet batches.
-3. Add Lua-defined widget/window drawing on top of the native menu/HUD.
+3. Add touch/pointer input and shipped UI textures to Lua-defined widgets.
 4. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
 5. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
