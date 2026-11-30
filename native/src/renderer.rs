@@ -373,13 +373,7 @@ impl TerrainView {
     }
 
     unsafe fn unload(&mut self) {
-        for chunk in self.chunks.drain(..) {
-            // UploadMesh copies data to GPU; avoid UnloadMesh freeing Rust Vecs.
-            if !chunk.mesh.vbo_id.is_null() {
-                // rlUnloadVertexArray/Buffer are inside UnloadMesh in raylib; we
-                // mimic safe GPU-only unload by calling UnloadMesh after nulling
-                // CPU pointers it would free.
-            }
+        for (_cx, _cz, chunk) in self.chunks.drain(..) {
             let mut m = chunk.mesh;
             m.vertices = std::ptr::null_mut();
             m.texcoords = std::ptr::null_mut();
@@ -424,8 +418,11 @@ unsafe fn draw_terrain(terrain: &TerrainView) {
         far_plane: 512.0,
     };
     BeginMode3D(camera);
-    for chunk in &terrain.chunks {
-        DrawMesh(chunk.mesh, terrain.material, Matrix::identity());
+    for (cx, cz, chunk) in &terrain.chunks {
+        let mut m = Matrix::identity();
+        m.m12 = (*cx * 16) as f32;
+        m.m14 = (*cz * 16) as f32;
+        DrawMesh(chunk.mesh, terrain.material, m);
     }
     EndMode3D();
 }
