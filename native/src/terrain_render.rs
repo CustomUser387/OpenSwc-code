@@ -188,13 +188,6 @@ const FACES: [FaceDef; 6] = [
 
 const NEIGHBORS: [[i32; 3]; 6] = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
-fn block_at(chunk: &megacraft_worldgen::Chunk, x: i32, y: i32, z: i32) -> u16 {
-    if x < 0 || x >= 16 || z < 0 || z >= 16 || y < 0 || y >= 256 {
-        return id::AIR;
-    }
-    block_of(chunk.blocks.get(x, y, z))
-}
-
 fn face_color(block: u16, face: usize) -> [u8; 4] {
     let alpha = if matches!(block, id::WATER | id::FLOWING_WATER) {
         180
@@ -212,20 +205,30 @@ fn face_color(block: u16, face: usize) -> [u8; 4] {
     [shade, shade, shade, alpha]
 }
 
-/// Build a culled face mesh for one chunk. Coordinates are chunk-local.
-pub fn mesh_chunk(chunk: &megacraft_worldgen::Chunk, atlas: &AtlasMap) -> ChunkMeshData {
+/// Build a culled face mesh from any 16x256x16 block source. Coordinates are chunk-local.
+pub fn mesh_blocks<F>(mut get: F, atlas: &AtlasMap) -> ChunkMeshData
+where
+    F: FnMut(i32, i32, i32) -> u16,
+{
     let mut mesh = ChunkMeshData::default();
     for y in 0..256i32 {
         for z in 0..16i32 {
             for x in 0..16i32 {
-                let block = block_at(chunk, x, y, z);
+                let block = get(x, y, z);
                 if !is_visible(block) {
                     continue;
                 }
                 let (top, bottom, side) = block_textures(block);
                 for (face_idx, face) in FACES.iter().enumerate() {
                     let n = NEIGHBORS[face_idx];
-                    let neighbor = block_at(chunk, x + n[0], y + n[1], z + n[2]);
+                    let nx = x + n[0];
+                    let ny = y + n[1];
+                    let nz = z + n[2];
+                    let neighbor = if nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < 0 || ny >= 256 {
+                        id::AIR
+                    } else {
+                        get(nx, ny, nz)
+                    };
                     if is_solid(neighbor) {
                         continue;
                     }
@@ -257,6 +260,16 @@ pub fn mesh_chunk(chunk: &megacraft_worldgen::Chunk, atlas: &AtlasMap) -> ChunkM
         }
     }
     mesh
+}
+
+/// Build a culled face mesh for one mc-rs chunk. Coordinates are chunk-local.
+pub fn mesh_chunk(chunk: &megacraft_worldgen::Chunk, atlas: &AtlasMap) -> ChunkMeshData {
+    mesh_blocks(|x, y, z| block_of(chunk.blocks.get(x, y, z)), atlas)
+}
+
+/// Build a culled face mesh for a WorldChunk, including structure/save edits.
+pub fn mesh_world_chunk(chunk: &crate::save::WorldChunk, atlas: &AtlasMap) -> ChunkMeshData {
+    mesh_blocks(|x, y, z| chunk.get_block(x, y, z), atlas)
 }
 
 pub fn test_atlas_map() -> AtlasMap {
@@ -294,5 +307,25 @@ mod tests {
         let mesh = mesh_chunk(&chunk, &atlas);
         let max_naive = 16 * 16 * 256 * 6 * 6;
         assert!(mesh.indices.len() < max_naive / 8);
+    }
+
+    #[test]
+    fn world_chunk_mesh_reflects_structure_edits() {
+        let gen = ChunkGenerator::new(403).generate(0, 0);
+        let mut world = crate::save::WorldChunk::from_generated_with_seed(gen, 403);
+        let atlas = test_atlas_map();
+        let before = mesh_world_chunk(&world, &atlas);
+        // Find an air block above surface so adding a block must change mesh.
+        let mut placed = false;
+        for y in 1..255i32 {
+            if world.get_block(8, y - 1, 8) != id::AIR && world.get_block(8, y, 8) == id::AIR {
+                world.set_block(8, y, 8, id::STONE);
+                placed = true;
+                break;
+            }
+        }
+        assert!(placed);
+        let after = mesh_world_chunk(&world, &atlas);
+        assert_ne!(before, after);
     }
 }

@@ -7,7 +7,7 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 
-use crate::terrain_render::{mesh_chunk, test_atlas_map, AtlasMap, ChunkMeshData, ATLAS_TEXTURES};
+use crate::terrain_render::{mesh_world_chunk, AtlasMap, ChunkMeshData, ATLAS_TEXTURES};
 use crate::worldgen_bridge::WorldGen;
 
 #[repr(C)]
@@ -282,7 +282,8 @@ impl TerrainView {
         for x in 0..1 {
             for z in 0..1 {
                 let chunk = generator.generate(x, z);
-                let data = mesh_chunk(&chunk, &atlas);
+                let world_chunk = crate::save::WorldChunk::from_generated_with_seed(chunk, seed);
+                let data = mesh_world_chunk(&world_chunk, &atlas);
                 if let Some(render) = upload_chunk_mesh(data) {
                     chunks.push(render);
                 }

@@ -35,7 +35,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 - `tools/check_lua.py`: 5/5 Lua modules parse under Lua 5.4.9.
 - `tools/gen_game_bindings.py`: regenerates the exhaustive 32-module / 145-function
   native binding list from `native/lua/api_*.lua`, including dynamic `register` calls.
-- `cargo test --release`: **43/43** host tests pass (Lua VM + generated `g.*` surface,
+- `cargo test --release`: **44/44** host tests pass (Lua VM + generated `g.*` surface,
   RakNet offline handshake/reliable frames, Java status codecs, Bedrock batches,
   sounds.json/positional audio, NBT/Anvil/JSON save layer, Cuberite prefabs, worldgen
   surface cubes, event priority/cancel, chat commands, settings/storage round trips,

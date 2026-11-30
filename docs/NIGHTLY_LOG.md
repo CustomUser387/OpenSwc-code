@@ -240,11 +240,11 @@
 - This is **culled face meshing**, not full greedy meshing. Shipped terrain
   shaders (`terrain_compat`, `render_lights.glsl`) and structure/save decoration
   are still not integrated into the render path.
-- Full `tools/build_all.ps1` rerun after the renderer change: host tests **43/43**,
+- Full `tools/build_all.ps1` rerun after the renderer change: host tests **44/44**,
   both native libs build, Gradle `assembleDebug` succeeds, exports **10/10** on
   both ABIs with no extras, Lua **5/5**, signed parity APK assembled, assets
   **1336/1336** byte-identical. String coverage remains a tracked metric
-  (arm64 2249/25048 shared, 9.0%; armv7 2192/29995 shared, 7.3% in this run).
+  (arm64 2249/25048 shared, 9.0%; armv7 2196/29995 shared, 7.3% in this run). Structure/save decoration now feeds rendered chunks via `WorldChunk` meshing; greedy merge and terrain shaders remain pending.
 
 ### Current next actions
 
