@@ -98,10 +98,12 @@ metric by `tools/compare_strings.py`, not presented as parity.
 
 Behaviour parity for connected play is deliberately bounded: Java protocol 340
 chunk columns, light/biomes, parsed generic tile-entity NBT, block changes,
-unloads, keep-alive, time and basic entity identity/movement are decoded and
+Update Block Entity, unloads, keep-alive, time, spawn position, server
+difficulty, player abilities and basic entity identity/movement are decoded and
 rendered as a live subset. Bedrock protocol 113 play now also decodes a bounded
 subset: StartGame, Text, SetTime, FullChunkData (legacy 1.1.x subchunk layout),
 MovePlayer, MoveEntity, AddPlayer, AddEntity, RemoveEntity, UpdateBlock and
-PlayerList. Bedrock signed JWT/ECDH/AES-CFB8 crypto, encrypted Java sessions,
-complete Bedrock gameplay packets, semantic tile-entity behaviour, split RakNet
+PlayerList. Menus/HUD/windows also accept raylib touch/mouse pointer presses.
+Bedrock signed JWT/ECDH/AES-CFB8 crypto, encrypted Java sessions, complete
+Bedrock gameplay packets, semantic tile-entity behaviour, split RakNet
 reassembly, original mob visuals and shipped shader parity are **not** claimed.

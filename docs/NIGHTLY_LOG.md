@@ -419,3 +419,10 @@
 - Added packet codec assertions and a live Bedrock UDP loopback test `bedrock_live_session_syncs_protocol113_packets` that drives login/play and verifies StartGame, chunk, entity spawn/move, player position, time, and player list events plus remote chunk storage.
 - Host `cargo test --release`: **86/86** pass. Remaining gaps are unchanged/honest: signed Bedrock JWT/ECDH/AES-CFB8 encryption, encrypted Java sessions, complete Bedrock gameplay packets, semantic block-entity interpretation, split RakNet reassembly, original mob visuals, and full shipped shader parity.
 
+
+### 2026-11-30 — pointer input + Java play packet expansion
+
+- Renderer now reads raylib touch/mouse edge input (GetTouchPointCount/GetMousePosition/IsMouseButtonPressed) and dispatches pointer presses to open window elements, HUD buttons, and menu items before drawing. ui::set_selected, widget selection helpers, and window/HUD activation-by-id keep event emission on the Lua-owning render thread.
+- Java protocol 340 live session decodes additional packets: Update Block Entity ( x09, stores generic NBT and emits lock_entity_load), Spawn Position ( x46), Server Difficulty ( x0D), and Player Abilities ( x2C, emitted as events). Existing chunk/block/entity/time/keepalive/movement handling unchanged.
+- Added host codec tests for Update Block Entity and spawn/difficulty/abilities. Host suite: **88/88** pass.
+- Honest limits unchanged: no signed Bedrock/JWT/ECDH/AES-CFB8, no encrypted Java sessions, no complete Bedrock/Java gameplay coverage, no semantic tile entities, no original mob visuals/models/animations, no shipped shader parity. Horizon commit c9dd1c5d54cbec3b05a2372ad137a4f9c1425d21 still 404.
