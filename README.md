@@ -1,0 +1,17 @@
+﻿## Что перенесено/сделано
+
+- **Java APK**: полный 1:1 декомпиль dex через JADX в ecovered/jadx_1to1 и ecovered/java_full/sources (102 файла); apktool smali/resources; 102 компилируемых Java-класса в ndroid/app/src/main/java.
+- **Assets/Lua**: 1336 ассетов байт-в-байт из APK; 5 Lua-модулей восстановлены, парсятся Lua 5.4.9; 145 g.* биндингов сгенерированы.
+- **Native ABI**: 10/10 экспортов совпадают на arm64-v8a/armeabi-v7a (
+ativeOn* + ANativeActivity_onCreate).
+- **Оригинальный .so**: только статический анализ (ELF headers/sections/dynamic symbols/strings) в ecovered/native_analysis/ - полной декомпиляции C++ движка нет.
+- **Clean-room порт (Rust+Lua+raylib)**: окно/рендер, greedy-mesh terrain, 3x3 чанки, день/туман/дождь, движение/коллизии игрока, save/NBT/Anvil/JSON, UI/widgets/windows/pointer input, аудио через sounds.json, registry сущностей + placeholder-боксы.
+- **Сеть (частично)**: RakNet offline/reliable/batch; Java 340 handshake/login/status и play-подмножество (join/chat/player list/chunks/block changes/update block entity/keepalive/teleport/time/spawn pos/difficulty/abilities/health/respawn/held item/xp/entity status/game state/spawn/move/destroy/head rotation/attach/passengers). Bedrock 113 - ограниченный play subset. Host tests 91/91, build_all ранее зелёный; экспорт 10/10, assets 1336/1336.
+
+## Что осталось
+
+- Полный C++ движок/3D/RakNet из libmegacraftpe.so не декомпилирован и не перенесён 1:1.
+- Крипто/шифрование: Bedrock signed JWT/ECDH/AES-CFB8, encrypted Java, split RakNet reliable reassembly.
+- Полный геймплей протоколов: остальная масса Java/Bedrock пакетов, семантика инвентаря/окон/tile entities/combat/respawn-state.
+- Мобы/модели/анимации/AI: оригиналы заблокированы (Horizon c9dd1c5... 404), сейчас только placeholder.
+- Паритет: полный shader/UI/mobile controls/touch, поведение оригинала; byte-for-byte APK невозможен.

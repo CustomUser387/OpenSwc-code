@@ -1,4 +1,4 @@
-//! Wire codecs for the two transports identified in the original binary:
+﻿//! Wire codecs for the two transports identified in the original binary:
 //! Bedrock/RakNet (UDP 19132) and the Java Edition bridge (TCP 25565).
 //!
 //! The original strings mention `RakNet`, `LAN RakNet magic`, `MCPE`,
@@ -219,6 +219,19 @@ pub enum PlayEvent {
     EntityPassengers {
         vehicle_id: i32,
         passengers: Vec<i32>,
+    },
+    EntityAnimation {
+        entity_id: i32,
+        animation: u8,
+    },
+    EntityVelocity {
+        entity_id: i32,
+        velocity: [f64; 3],
+    },
+    CollectItem {
+        collected_entity_id: i32,
+        collector_entity_id: i32,
+        count: i32,
     },
     Disconnect {
         reason: String,
@@ -1050,6 +1063,18 @@ fn java_play_session(
             Some(0x43) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (vehicle_id, passengers) = jp::parse_set_passengers(&body)?;
                 publish(generation, PlayEvent::EntityPassengers { vehicle_id, passengers });
+            }
+            Some(0x06) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, animation) = jp::parse_animation(&body)?;
+                publish(generation, PlayEvent::EntityAnimation { entity_id, animation });
+            }
+            Some(0x3e) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, vx, vy, vz) = jp::parse_entity_velocity(&body)?;
+                publish(generation, PlayEvent::EntityVelocity { entity_id, velocity: [vx, vy, vz] });
+            }
+            Some(0x4b) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (collected_entity_id, collector_entity_id, count) = jp::parse_collect_item(&body)?;
+                publish(generation, PlayEvent::CollectItem { collected_entity_id, collector_entity_id, count });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
@@ -3431,3 +3456,5 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
+
+

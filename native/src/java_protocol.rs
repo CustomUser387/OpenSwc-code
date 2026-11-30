@@ -1,4 +1,4 @@
-//! Clean-room codecs for Java Edition protocol 340 (Minecraft 1.12.2).
+﻿//! Clean-room codecs for Java Edition protocol 340 (Minecraft 1.12.2).
 //!
 //! The original binary advertises `Java340 chunk packet length`, so the live
 //! bridge uses these packet layouts instead of the newer flattened format.
@@ -674,6 +674,36 @@ pub fn parse_set_passengers(body: &[u8]) -> Result<(i32, Vec<i32>), String> {
     Ok((vehicle_id, passengers))
 }
 
+/// Parse `Animation` (0x06).
+pub fn parse_animation(body: &[u8]) -> Result<(i32, u8), String> {
+    check_id(body, 0x06, "animation")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let animation = cursor.u8()?;
+    Ok((entity_id, animation))
+}
+
+/// Parse `Entity Velocity` (0x3E).
+pub fn parse_entity_velocity(body: &[u8]) -> Result<(i32, f64, f64, f64), String> {
+    check_id(body, 0x3e, "entity velocity")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let vx = cursor.i16()? as f64 / 8000.0;
+    let vy = cursor.i16()? as f64 / 8000.0;
+    let vz = cursor.i16()? as f64 / 8000.0;
+    Ok((entity_id, vx, vy, vz))
+}
+
+/// Parse `Collect Item` (0x4B).
+pub fn parse_collect_item(body: &[u8]) -> Result<(i32, i32, i32), String> {
+    check_id(body, 0x4b, "collect item")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let collected_entity_id = cursor.varint()?;
+    let collector_entity_id = cursor.varint()?;
+    let count = cursor.varint()?;
+    Ok((collected_entity_id, collector_entity_id, count))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1003,4 +1033,31 @@ mod tests {
         assert_eq!(vehicle, 10);
         assert_eq!(list, vec![11, 12]);
     }
+
+    #[test]
+    fn animation_velocity_and_collect_decode() {
+        let mut anim = vec![0x06];
+        anim.extend_from_slice(&encode_varint(3));
+        anim.push(1);
+        assert_eq!(parse_animation(&anim).expect("anim"), (3, 1));
+
+        let mut vel = vec![0x3e];
+        vel.extend_from_slice(&encode_varint(4));
+        vel.extend_from_slice(&8000i16.to_be_bytes());
+        vel.extend_from_slice(&(-4000i16).to_be_bytes());
+        vel.extend_from_slice(&0i16.to_be_bytes());
+        let (id, vx, vy, vz) = parse_entity_velocity(&vel).expect("vel");
+        assert_eq!(id, 4);
+        assert!((vx - 1.0).abs() < 0.0001);
+        assert!((vy + 0.5).abs() < 0.0001);
+        assert!(vz.abs() < 0.0001);
+
+        let mut collect = vec![0x4b];
+        collect.extend_from_slice(&encode_varint(20));
+        collect.extend_from_slice(&encode_varint(21));
+        collect.extend_from_slice(&encode_varint(3));
+        assert_eq!(parse_collect_item(&collect).expect("collect"), (20, 21, 3));
+    }
 }
+
+

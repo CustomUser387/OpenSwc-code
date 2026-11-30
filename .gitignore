@@ -20,3 +20,5 @@
 /recovered/apktool/lib/
 /recovered/apktool/original/
 /recovered/java/resources/
+
+/recovered/native_analysis/*-disasm*.txt

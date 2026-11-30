@@ -1,4 +1,4 @@
-//! raylib-backed renderer, compiled only for Android.
+﻿//! raylib-backed renderer, compiled only for Android.
 //!
 //! raylib 5.5 is vendored with hidden visibility and statically linked, matching
 //! the engine backend identified from the original binary (`rlgl`, `rmodels`,
@@ -1227,6 +1227,36 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::EntityAnimation { entity_id, animation } => {
+                crate::events::emit(
+                    "entity_animation",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("animation", crate::events::Field::Number(animation as f64)),
+                    ],
+                );
+            }
+            PlayEvent::EntityVelocity { entity_id, velocity } => {
+                crate::events::emit(
+                    "entity_velocity",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("vx", crate::events::Field::Number(velocity[0])),
+                        ("vy", crate::events::Field::Number(velocity[1])),
+                        ("vz", crate::events::Field::Number(velocity[2])),
+                    ],
+                );
+            }
+            PlayEvent::CollectItem { collected_entity_id, collector_entity_id, count } => {
+                crate::events::emit(
+                    "item_collect",
+                    &[
+                        ("collected_entity_id", crate::events::Field::Number(collected_entity_id as f64)),
+                        ("collector_entity_id", crate::events::Field::Number(collector_entity_id as f64)),
+                        ("count", crate::events::Field::Number(count as f64)),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",
@@ -1390,3 +1420,4 @@ pub fn run() -> c_int {
     }
     0
 }
+

@@ -1,4 +1,4 @@
-# How "matches the original" will be measured
+﻿# How "matches the original" will be measured
 
 A rebuilt APK will never be byte-identical to the original:
 
@@ -83,11 +83,11 @@ each session.
 | Gradle scaffold APK assets | **1336/1336 byte-identical (100%)** |
 | Signed parity APK assets | **1336/1336 byte-identical (100%)** |
 | APK entry count | 1361 original, 1361 parity |
-| `classes.dex` SHA-256 | differs (`68584320…` vs `ccbda917…`) — apktool reassembles smali, expected |
+| `classes.dex` SHA-256 | differs (`68584320вЂ¦` vs `ccbda917вЂ¦`) вЂ” apktool reassembles smali, expected |
 | Dynamic exports, arm64-v8a | **10/10** (9 JNI + `ANativeActivity_onCreate`), no extras |
 | Dynamic exports, armeabi-v7a | **10/10**, no extras |
 | Lua 5.4.9 `luac -p` | **5/5** modules parse |
-| Host unit tests | **91/91** pass: Lua VM + 145-function `g.*` surface, RakNet offline handshake/reliable frames, Java login/join/chat codecs with live loopback sessions, Bedrock reply2/ACK/login/zlib handshake, Bedrock protocol-113 StartGame/Text/SetTime/FullChunkData/MovePlayer/MoveEntity/AddPlayer/AddEntity/RemoveEntity/UpdateBlock/PlayerList codecs and a live Bedrock play loopback session, protocol-340 Java chunk/entity/movement/time/health/respawn/held-item/experience/status/game-state/head-rotation/attach/passengers codecs, sounds.json/positional audio, NBT/Anvil/JSON saves, Cuberite prefabs, worldgen, terrain/lighting/player, events/chat/storage/settings/entities, block-entity NBT, placeholders, localized menus, persisted Multiplayer list, and Lua widgets/windows/containers |
+| Host unit tests | **92/92** pass: Lua VM + 145-function `g.*` surface, RakNet offline handshake/reliable frames, Java login/join/chat codecs with live loopback sessions, Bedrock reply2/ACK/login/zlib handshake, Bedrock protocol-113 StartGame/Text/SetTime/FullChunkData/MovePlayer/MoveEntity/AddPlayer/AddEntity/RemoveEntity/UpdateBlock/PlayerList codecs and a live Bedrock play loopback session, protocol-340 Java chunk/entity/movement/time/health/respawn/held-item/experience/status/game-state/head-rotation/attach/passengers codecs, sounds.json/positional audio, NBT/Anvil/JSON saves, Cuberite prefabs, worldgen, terrain/lighting/player, events/chat/storage/settings/entities, block-entity NBT, placeholders, localized menus, persisted Multiplayer list, and Lua widgets/windows/containers |
 | Printable strings, arm64 stub | 2260 of 25 048 (9.0%); rebuilt side contains 13 158 strings |
 | Printable strings, armv7 stub | 2223 of 29 995 (7.4%); rebuilt side contains 13 481 strings |
 
@@ -109,3 +109,4 @@ PlayerList. Menus/HUD/windows also accept raylib touch/mouse pointer presses.
 Bedrock signed JWT/ECDH/AES-CFB8 crypto, encrypted Java sessions, complete
 Bedrock gameplay packets, semantic tile-entity behaviour, split RakNet
 reassembly, original mob visuals and shipped shader parity are **not** claimed.
+

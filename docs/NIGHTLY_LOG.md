@@ -443,3 +443,9 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Entity Status  x1B, Change Game State  x1E, Entity Head Rotation  x36, Attach Entity  x3D, Set Passengers  x43.
 - Network emits PlayEvent variants and renderer emits entity_status, game_state_change, entity_head_rotation, entity_attach, entity_passengers.
 - Host tests: 91/91 pass. build_all not rerun in this slice yet.
+
+## 2026-11-30 - Java 340 entity animation/velocity/collect (P6)
+
+- Added Java 340 decoders/tests: Animation  x06, Entity Velocity  x3E, Collect Item  x4B.
+- Network emits PlayEvent variants and renderer emits entity_animation, entity_velocity, item_collect.
+- Host tests: 92/92 pass. build_all not rerun in this slice yet.
