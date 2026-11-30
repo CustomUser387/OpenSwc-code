@@ -1,4 +1,4 @@
-﻿## Что перенесено/сделано
+## Что перенесено/сделано
 
 - **Java APK**: полный 1:1 декомпиль dex через JADX в ecovered/jadx_1to1 и ecovered/java_full/sources (102 файла); apktool smali/resources; 102 компилируемых Java-класса в ndroid/app/src/main/java.
 - **Assets/Lua**: 1336 ассетов байт-в-байт из APK; 5 Lua-модулей восстановлены, парсятся Lua 5.4.9; 145 g.* биндингов сгенерированы.
@@ -6,7 +6,7 @@
 ativeOn* + ANativeActivity_onCreate).
 - **Оригинальный .so**: только статический анализ (ELF headers/sections/dynamic symbols/strings) в ecovered/native_analysis/ - полной декомпиляции C++ движка нет.
 - **Clean-room порт (Rust+Lua+raylib)**: окно/рендер, greedy-mesh terrain, 3x3 чанки, день/туман/дождь, движение/коллизии игрока, save/NBT/Anvil/JSON, UI/widgets/windows/pointer input, аудио через sounds.json, registry сущностей + placeholder-боксы.
-- **Сеть (частично)**: RakNet offline/reliable/batch; Java 340 handshake/login/status и play-подмножество (join/chat/player list/chunks/block changes/update block entity/keepalive/teleport/time/spawn pos/difficulty/abilities/health/respawn/held item/xp/entity status/game state/spawn/move/destroy/head rotation/attach/passengers/animation/velocity/collect/equipment/effects/named+sound effect/use bed/camera/cooldown/playerlist header/combat event/title/world border/windows). Bedrock 113 - ограниченный play subset. Host tests 97/97, build_all ранее зелёный; экспорт 10/10, assets 1336/1336.
+- **Сеть (частично)**: RakNet offline/reliable/batch; Java 340 handshake/login/status и play-подмножество (join/chat/player list/chunks/block changes/update block entity/keepalive/teleport/time/spawn pos/difficulty/abilities/health/respawn/held item/xp/entity status/game state/spawn/move/destroy/head rotation/attach/passengers/animation/velocity/collect/equipment/effects/named+sound effect/use bed/camera/cooldown/playerlist header/combat event/title/world border/windows/block action). Bedrock 113 - ограниченный play subset. Host tests 98/98, build_all ранее зелёный; экспорт 10/10, assets 1336/1336.
 
 ## Что осталось
 

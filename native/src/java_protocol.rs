@@ -1,4 +1,4 @@
-﻿//! Clean-room codecs for Java Edition protocol 340 (Minecraft 1.12.2).
+//! Clean-room codecs for Java Edition protocol 340 (Minecraft 1.12.2).
 //!
 //! The original binary advertises `Java340 chunk packet length`, so the live
 //! bridge uses these packet layouts instead of the newer flattened format.
@@ -1013,6 +1013,17 @@ pub fn parse_confirm_transaction(body: &[u8]) -> Result<(i8, i16, bool), String>
     Ok((window_id, action, accepted))
 }
 
+/// Parse `Block Action` (0x0A).
+pub fn parse_block_action(body: &[u8]) -> Result<(i32, i32, i32, u8, u8, i32), String> {
+    check_id(body, 0x0a, "block action")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let (x, y, z) = read_position(&mut cursor)?;
+    let byte1 = cursor.u8()?;
+    let byte2 = cursor.u8()?;
+    let block_id = cursor.varint()?;
+    Ok((x, y, z, byte1, byte2, block_id))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1501,7 +1512,19 @@ mod tests {
         confirm.push(1);
         assert_eq!(parse_confirm_transaction(&confirm).expect("confirm"), (1, 2, true));
     }
+
+    #[test]
+    fn block_action_decode() {
+        let mut pkt = vec![0x0a];
+        pkt.extend_from_slice(&encode_position(1, 64, 2));
+        pkt.push(1); // byte1
+        pkt.push(2); // byte2
+        pkt.extend_from_slice(&encode_varint(25)); // note block id
+        let (x, y, z, b1, b2, id) = parse_block_action(&pkt).expect("block action");
+        assert_eq!((x, y, z, b1, b2, id), (1, 64, 2, 1, 2, 25));
+    }
 }
+
 
 
 

@@ -1,4 +1,4 @@
-﻿//! Wire codecs for the two transports identified in the original binary:
+//! Wire codecs for the two transports identified in the original binary:
 //! Bedrock/RakNet (UDP 19132) and the Java Edition bridge (TCP 25565).
 //!
 //! The original strings mention `RakNet`, `LAN RakNet magic`, `MCPE`,
@@ -331,6 +331,14 @@ pub enum PlayEvent {
         window_id: i8,
         action: i16,
         accepted: bool,
+    },
+    BlockAction {
+        x: i32,
+        y: i32,
+        z: i32,
+        byte1: u8,
+        byte2: u8,
+        block_id: i32,
     },
     Disconnect {
         reason: String,
@@ -1242,6 +1250,10 @@ fn java_play_session(
             Some(0x11) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (window_id, action, accepted) = jp::parse_confirm_transaction(&body)?;
                 publish(generation, PlayEvent::ConfirmTransaction { window_id, action, accepted });
+            }
+            Some(0x0a) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (x, y, z, byte1, byte2, block_id) = jp::parse_block_action(&body)?;
+                publish(generation, PlayEvent::BlockAction { x, y, z, byte1, byte2, block_id });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
@@ -3623,6 +3635,7 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
+
 
 
 

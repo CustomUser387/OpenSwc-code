@@ -479,3 +479,9 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Open Window  x13, Close Window  x12, Set Slot  x16, Window Items  x14, Confirm Transaction  x11.
 - Network emits PlayEvent variants; renderer emits window_open/close/set_slot/items/confirm.
 - Host tests: 97/97 pass. build_all was restarted earlier but command path failed in this shell context; rerun needed via proper script path.
+
+## 2026-11-30 - Java 340 block action/window follow-up (P6)
+
+- Added Java 340 decoder/test: Block Action  x0A. Window packet decoders from previous slice now covered by host test (97->98 total).
+- Network emits PlayEvent::BlockAction; renderer emits lock_action.
+- Host tests: 98/98 pass. build_all re-run attempts failed due shell path quoting in this environment; need a clean rerun from repo path.

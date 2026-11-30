@@ -1,4 +1,4 @@
-﻿//! raylib-backed renderer, compiled only for Android.
+//! raylib-backed renderer, compiled only for Android.
 //!
 //! raylib 5.5 is vendored with hidden visibility and statically linked, matching
 //! the engine backend identified from the original binary (`rlgl`, `rmodels`,
@@ -1428,6 +1428,16 @@ fn pump_network(terrain: &mut TerrainView) {
                     ("window_id", crate::events::Field::Number(window_id as f64)),
                     ("action", crate::events::Field::Number(action as f64)),
                     ("accepted", crate::events::Field::Bool(accepted)),
+                ]);
+            }
+            PlayEvent::BlockAction { x, y, z, byte1, byte2, block_id } => {
+                crate::events::emit("block_action", &[
+                    ("x", crate::events::Field::Number(x as f64)),
+                    ("y", crate::events::Field::Number(y as f64)),
+                    ("z", crate::events::Field::Number(z as f64)),
+                    ("byte1", crate::events::Field::Number(byte1 as f64)),
+                    ("byte2", crate::events::Field::Number(byte2 as f64)),
+                    ("block_id", crate::events::Field::Number(block_id as f64)),
                 ]);
             }
             PlayEvent::Disconnect { reason } => {
