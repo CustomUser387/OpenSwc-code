@@ -1024,6 +1024,27 @@ pub fn parse_block_action(body: &[u8]) -> Result<(i32, i32, i32, u8, u8, i32), S
     Ok((x, y, z, byte1, byte2, block_id))
 }
 
+/// Parse `Block Break Animation` (0x08).
+pub fn parse_block_break_animation(body: &[u8]) -> Result<(i32, i32, i32, i32, i8), String> {
+    check_id(body, 0x08, "block break animation")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let (x, y, z) = read_position(&mut cursor)?;
+    let stage = cursor.u8()? as i8;
+    Ok((entity_id, x, y, z, stage))
+}
+
+/// Parse `Effect` / World Event (0x21).
+pub fn parse_world_event(body: &[u8]) -> Result<(i32, i32, i32, i32, i32, bool), String> {
+    check_id(body, 0x21, "world event")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let effect_id = cursor.i32()?;
+    let (x, y, z) = read_position(&mut cursor)?;
+    let data = cursor.i32()?;
+    let global = cursor.bool()?;
+    Ok((effect_id, x, y, z, data, global))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1522,6 +1543,24 @@ mod tests {
         pkt.extend_from_slice(&encode_varint(25)); // note block id
         let (x, y, z, b1, b2, id) = parse_block_action(&pkt).expect("block action");
         assert_eq!((x, y, z, b1, b2, id), (1, 64, 2, 1, 2, 25));
+    }
+
+    #[test]
+    fn block_break_animation_and_world_event_decode() {
+        let mut brk = vec![0x08];
+        brk.extend_from_slice(&encode_varint(5));
+        brk.extend_from_slice(&encode_position(10, 64, 10));
+        brk.push(3i8 as u8);
+        let (eid, x, y, z, stage) = parse_block_break_animation(&brk).expect("break");
+        assert_eq!((eid, x, y, z, stage), (5, 10, 64, 10, 3));
+
+        let mut evt = vec![0x21];
+        evt.extend_from_slice(&2001i32.to_be_bytes());
+        evt.extend_from_slice(&encode_position(1, 2, 3));
+        evt.extend_from_slice(&12i32.to_be_bytes());
+        evt.push(1);
+        let (effect, x, y, z, data, global) = parse_world_event(&evt).expect("event");
+        assert_eq!((effect, x, y, z, data, global), (2001, 1, 2, 3, 12, true));
     }
 }
 

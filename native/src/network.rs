@@ -340,6 +340,21 @@ pub enum PlayEvent {
         byte2: u8,
         block_id: i32,
     },
+    BlockBreakAnimation {
+        entity_id: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        stage: i8,
+    },
+    WorldEvent {
+        effect_id: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        data: i32,
+        global: bool,
+    },
     Disconnect {
         reason: String,
     },
@@ -1254,6 +1269,14 @@ fn java_play_session(
             Some(0x0a) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (x, y, z, byte1, byte2, block_id) = jp::parse_block_action(&body)?;
                 publish(generation, PlayEvent::BlockAction { x, y, z, byte1, byte2, block_id });
+            }
+            Some(0x08) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, x, y, z, stage) = jp::parse_block_break_animation(&body)?;
+                publish(generation, PlayEvent::BlockBreakAnimation { entity_id, x, y, z, stage });
+            }
+            Some(0x21) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (effect_id, x, y, z, data, global) = jp::parse_world_event(&body)?;
+                publish(generation, PlayEvent::WorldEvent { effect_id, x, y, z, data, global });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);

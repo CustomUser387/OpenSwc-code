@@ -1440,6 +1440,25 @@ fn pump_network(terrain: &mut TerrainView) {
                     ("block_id", crate::events::Field::Number(block_id as f64)),
                 ]);
             }
+            PlayEvent::BlockBreakAnimation { entity_id, x, y, z, stage } => {
+                crate::events::emit("block_break_animation", &[
+                    ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                    ("x", crate::events::Field::Number(x as f64)),
+                    ("y", crate::events::Field::Number(y as f64)),
+                    ("z", crate::events::Field::Number(z as f64)),
+                    ("stage", crate::events::Field::Number(stage as f64)),
+                ]);
+            }
+            PlayEvent::WorldEvent { effect_id, x, y, z, data, global } => {
+                crate::events::emit("world_event", &[
+                    ("effect_id", crate::events::Field::Number(effect_id as f64)),
+                    ("x", crate::events::Field::Number(x as f64)),
+                    ("y", crate::events::Field::Number(y as f64)),
+                    ("z", crate::events::Field::Number(z as f64)),
+                    ("data", crate::events::Field::Number(data as f64)),
+                    ("global", crate::events::Field::Bool(global)),
+                ]);
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",

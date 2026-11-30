@@ -485,3 +485,8 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoder/test: Block Action  x0A. Window packet decoders from previous slice now covered by host test (97->98 total).
 - Network emits PlayEvent::BlockAction; renderer emits lock_action.
 - Host tests: 98/98 pass. build_all re-run attempts failed due shell path quoting in this environment; need a clean rerun from repo path.
+## 2026-11-30 - Java 340 block break animation/world event (P6)
+
+- Added Java 340 decoders/tests: Block Break Animation  x08, World Event  x21.
+- Network emits PlayEvent variants; renderer emits lock_break_animation, world_event.
+- Host tests: 99/99 pass. build_all still needs a clean rerun from correct script path in this shell.
