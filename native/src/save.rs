@@ -314,12 +314,17 @@ impl<'a> NbtReader<'a> {
 }
 
 pub fn parse_nbt(data: &[u8]) -> Result<Nbt, SaveError> {
+    parse_nbt_with_consumed(data).map(|(value, _)| value)
+}
+
+/// Parse a named NBT root and return how many bytes were consumed. This is
+/// used by Bedrock chunk payloads that append tile entities after block data.
+pub fn parse_nbt_with_consumed(data: &[u8]) -> Result<(Nbt, usize), SaveError> {
     let mut reader = NbtReader { data, pos: 0 };
     let tag = reader.take(1)?[0];
     let _name = reader.string()?;
     let value = reader.value(tag, 0)?;
-    // Some Java implementations append padding; ignore trailing bytes.
-    Ok(value)
+    Ok((value, reader.pos))
 }
 
 fn write_string(out: &mut Vec<u8>, text: &str) {
@@ -399,6 +404,11 @@ fn generated_chunk(seed: i64, x: i32, z: i32) -> Chunk {
 /// out `y >> 4` would alias every vertical section onto section zero.
 pub const fn block_index(x: i32, y: i32, z: i32) -> usize {
     (((y >> 4) << 12) | ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
+}
+
+/// Pack numeric block id/meta into the 1.12-style state used by the rebuild.
+pub const fn state_from_parts(id: u16, data: u16) -> u16 {
+    blocks::state(id & 0x0fff, data & 0x0f)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -497,7 +507,7 @@ impl WorldChunk {
     }
 
     pub fn set_block_parts(&mut self, x: i32, y: i32, z: i32, id: u16, data: u16) {
-        self.set_block(x, y, z, blocks::state(id & 0x0fff, data & 0x0f));
+        self.set_block(x, y, z, state_from_parts(id, data));
     }
 
     pub fn block_parts(&self, x: i32, y: i32, z: i32) -> (u16, u16) {

@@ -410,3 +410,12 @@
 4. Add touch/pointer input and shipped UI textures to Lua-defined widgets.
 5. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
 6. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
+
+### 2026-11-30 — Bedrock protocol 113 play subset
+
+- Corrected Bedrock StartGame handling for protocol 113 / MCPE 1.1.5: `0x0b` now decodes runtime entity id from the second signed VarInt; a legacy 0x03 fixture parser is kept only for old tests/tools.
+- Added a Bedrock-specific cursor in `native/src/network.rs` (unsigned VarInt lengths, zigzag signed VarInts, little-endian scalars, bool/bytes/uuid/block pos) without changing Java string/VarInt semantics.
+- Decoded Bedrock 113 play packets into existing `PlayEvent`s/remote state: Text `0x09`, SetTime `0x0a`, AddPlayer `0x0c`, AddEntity `0x0d`, RemoveEntity `0x0e`, MoveEntity `0x12`, MovePlayer `0x13`, UpdateBlock `0x16`, FullChunkData `0x3a`, PlayerList `0x3f`. FullChunkData converts legacy 1.1.x subchunks (4096 ids + 2048 meta + 2048 sky + 2048 block light, XZY nibble order) into `WorldChunk`; runtime block-ID mapping is best-effort and honest.
+- Added packet codec assertions and a live Bedrock UDP loopback test `bedrock_live_session_syncs_protocol113_packets` that drives login/play and verifies StartGame, chunk, entity spawn/move, player position, time, and player list events plus remote chunk storage.
+- Host `cargo test --release`: **86/86** pass. Remaining gaps are unchanged/honest: signed Bedrock JWT/ECDH/AES-CFB8 encryption, encrypted Java sessions, complete Bedrock gameplay packets, semantic block-entity interpretation, split RakNet reassembly, original mob visuals, and full shipped shader parity.
+

@@ -791,9 +791,9 @@ fn java_chat_packet(text: &str) -> Vec<u8> {
 /// message; no command prefix handling is added here because the Lua command
 /// bus already consumes `/` messages before they reach this function.
 fn bedrock_text_packet(sender: &str, message: &str) -> Vec<u8> {
-    let mut out = vec![0x09, 0x00];
-    out.extend_from_slice(&encode_java_string(sender));
-    out.extend_from_slice(&encode_java_string(message));
+    let mut out = vec![0x09, 0x01]; // chat
+    out.extend_from_slice(&encode_bedrock_string_bytes(sender));
+    out.extend_from_slice(&encode_bedrock_string_bytes(message));
     out
 }
 
@@ -1034,13 +1034,91 @@ fn bedrock_play_session(
                             return Err("Bedrock server rejected the live session".to_owned());
                         }
                     }
-                    Some(0x03) => {
+                    Some(0x0b) => {
                         let entity_id = parse_bedrock_start_game(packet)?;
                         set_entity_id(generation, entity_id);
                     }
                     Some(0x09) => {
                         let (sender, message) = parse_bedrock_text(packet)?;
                         publish(generation, PlayEvent::Chat { sender, message });
+                    }
+                    Some(0x0a) => {
+                        let (_started, time_of_day) = parse_bedrock_set_time(packet)?;
+                        publish(
+                            generation,
+                            PlayEvent::TimeUpdate {
+                                world_age: time_of_day,
+                                time_of_day,
+                            },
+                        );
+                    }
+                    Some(0x0c) => {
+                        if let Some(spawned) = parse_bedrock_add_player(packet)? {
+                            spawn_remote_entity(generation, spawned);
+                        }
+                    }
+                    Some(0x0d) => {
+                        if let Some(spawned) = parse_bedrock_add_entity(packet)? {
+                            spawn_remote_entity(generation, spawned);
+                        }
+                    }
+                    Some(0x0e) => {
+                        let id = parse_bedrock_remove_entity(packet)?;
+                        destroy_remote_entities(generation, vec![id]);
+                    }
+                    Some(0x12) => {
+                        if let Some(movement) = parse_bedrock_move_entity(packet)? {
+                            teleport_remote_entity(generation, movement);
+                        }
+                    }
+                    Some(0x13) => {
+                        if let Some(update) = parse_bedrock_move_player(packet)? {
+                            if Some(update.id) == entity_id() {
+                                set_local_position(
+                                    generation,
+                                    jp::PlayerPosition {
+                                        x: update.x,
+                                        y: update.y,
+                                        z: update.z,
+                                        yaw: update.yaw,
+                                        pitch: update.pitch,
+                                        flags: 0,
+                                        teleport_id: 0,
+                                    },
+                                );
+                            } else {
+                                teleport_remote_entity(
+                                    generation,
+                                    jp::EntityTeleport {
+                                        id: update.id,
+                                        x: update.x,
+                                        y: update.y,
+                                        z: update.z,
+                                        yaw: update.yaw,
+                                        pitch: update.pitch,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Some(0x16) => {
+                        if let Some(change) = parse_bedrock_update_block(packet)? {
+                            apply_block_change(generation, change);
+                        }
+                    }
+                    Some(0x3a) => {
+                        if let Some(decoded) = parse_bedrock_full_chunk(packet)? {
+                            store_remote_chunk(generation, decoded.chunk, decoded.block_entities);
+                        }
+                    }
+                    Some(0x3f) => {
+                        let delta = parse_bedrock_player_list(packet)?;
+                        for player in delta.joined {
+                            add_player(generation, &player.name, player.entity_id);
+                        }
+                        for name in delta.left {
+                            remove_player(generation, &name);
+                        }
                     }
                     _ => {}
                 }
@@ -1136,6 +1214,126 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// Bedrock protocol 113 cursor. Bedrock uses unsigned VarInts for lengths,
+/// zigzag signed VarInts for entity/runtime ids, and little-endian scalars.
+struct BedrockCursor<'a> {
+    data: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> BedrockCursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, offset: 0 }
+    }
+
+    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+        if self.data.len() < self.offset + count {
+            return Err("bedrock packet body is shorter than expected".to_owned());
+        }
+        let slice = &self.data[self.offset..self.offset + count];
+        self.offset += count;
+        Ok(slice)
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.offset)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn bool(&mut self) -> Result<bool, String> {
+        Ok(self.u8()? != 0)
+    }
+
+    fn i16_le(&mut self) -> Result<i16, String> {
+        Ok(i16::from_le_bytes(self.take(2)?.try_into().expect("2 bytes")))
+    }
+
+    fn u16_le(&mut self) -> Result<u16, String> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2 bytes")))
+    }
+
+    fn i32_le(&mut self) -> Result<i32, String> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
+    }
+
+    fn u32_le(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
+    }
+
+    fn i64_le(&mut self) -> Result<i64, String> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes")))
+    }
+
+    fn f32_le(&mut self) -> Result<f32, String> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
+    }
+
+    fn f64_le(&mut self) -> Result<f64, String> {
+        Ok(f64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes")))
+    }
+
+    fn unsigned_var_u64(&mut self) -> Result<u64, String> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.u8()?;
+            value |= ((byte & 0x7f) as u64) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+        }
+        Err("unterminated bedrock unsigned VarInt".to_owned())
+    }
+
+    fn unsigned_var_u32(&mut self) -> Result<u32, String> {
+        let value = self.unsigned_var_u64()?;
+        u32::try_from(value).map_err(|_| "bedrock unsigned VarInt overflow".to_owned())
+    }
+
+    fn signed_var_i64(&mut self) -> Result<i64, String> {
+        let raw = self.unsigned_var_u64()?;
+        Ok(((raw >> 1) as i64) ^ -((raw & 1) as i64))
+    }
+
+    fn signed_var_i32(&mut self) -> Result<i32, String> {
+        let value = self.signed_var_i64()?;
+        i32::try_from(value).map_err(|_| "bedrock signed VarInt overflow".to_owned())
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        let length = self.unsigned_var_u32()? as usize;
+        let bytes = self.take(length)?;
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|e| e.to_string())
+    }
+
+    fn bytes(&mut self) -> Result<Vec<u8>, String> {
+        let length = self.unsigned_var_u32()? as usize;
+        Ok(self.take(length)?.to_vec())
+    }
+
+    fn uuid(&mut self) -> Result<String, String> {
+        let bytes = self.take(16)?;
+        Ok(format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    fn block_pos(&mut self) -> Result<(i32, i32, i32), String> {
+        let x = self.signed_var_i32()?;
+        let y = self.unsigned_var_u32()? as i32;
+        let z = self.signed_var_i32()?;
+        Ok((x, y, z))
+    }
+
+    fn entity_runtime_id(&mut self) -> Result<i64, String> {
+        self.signed_var_i64()
+    }
+}
+
 /// Extract a Chat JSON `text` field without depending on a full chat parser.
 fn json_text_field(value: &str) -> Option<String> {
     let parsed = crate::json::parse(value).ok()?;
@@ -1211,25 +1409,544 @@ pub fn parse_java_player_list(body: &[u8], protocol: i32) -> Result<PlayerListDe
     jp::parse_player_list(body, protocol)
 }
 
-/// Bedrock Start Game (0x03). The local entity id is the first VarInt; the
-/// remaining world/gamemode fields are not needed by the recovered Lua API.
+/// Bedrock Start Game (0x0b, protocol 113 / Minecraft 1.1.5). The second
+/// signed VarInt is the runtime entity id used by movement/spawn packets.
 pub fn parse_bedrock_start_game(body: &[u8]) -> Result<i64, String> {
-    if body.first() != Some(&0x03) {
+    if body.first() != Some(&0x0b) {
         return Err("unexpected start game packet".to_owned());
     }
-    let mut cursor = Cursor::new(&body[1..]);
-    Ok(cursor.varint()? as i64)
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let _unique_entity_id = cursor.signed_var_i64()?;
+    let runtime_entity_id = cursor.signed_var_i64()?;
+    Ok(runtime_entity_id)
 }
 
-/// Bedrock Text (0x09) inside a batch. Type 0 is chat, 1 is a command output,
-/// 2 is a popup and 3 is a whisper; all four still carry sender + message strings.
+/// Legacy protocol fixture kept only for old tests/tools that still label the
+/// pre-113 StartGame id as 0x03. New code must use `parse_bedrock_start_game`.
+pub fn parse_bedrock_legacy_start_game(body: &[u8]) -> Result<i64, String> {
+    if body.first() != Some(&0x03) {
+        return Err("unexpected legacy start game packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    Ok(cursor.signed_var_i64()?)
+}
+
+/// Bedrock Text (0x09) inside a batch. Type 0 is raw, 1 chat, 2 translation,
+/// 3 popup, 4 tip, 5 system, 6 whisper. Chat-like types carry source+message.
 pub fn parse_bedrock_text(body: &[u8]) -> Result<(String, String), String> {
     if body.first() != Some(&0x09) {
         return Err("unexpected text packet".to_owned());
     }
-    let mut cursor = Cursor::new(&body[1..]);
-    let _kind = cursor.u8()?;
-    Ok((cursor.string()?, cursor.string()?))
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let kind = cursor.u8()?;
+    let mut source = String::new();
+    let mut message;
+    match kind {
+        0 | 5 => {
+            message = cursor.string()?;
+        }
+        2 => {
+            message = cursor.string()?;
+            let count = cursor.unsigned_var_u32()? as usize;
+            let mut params = Vec::with_capacity(count.min(16));
+            for _ in 0..count {
+                params.push(cursor.string()?);
+            }
+            if !params.is_empty() {
+                message = if message.is_empty() {
+                    params.join(" ")
+                } else {
+                    format!("{message} {}", params.join(" "))
+                };
+            }
+        }
+        _ => {
+            source = cursor.string()?;
+            message = cursor.string()?;
+        }
+    }
+    Ok((source, message))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BedrockPlayerListEntry {
+    pub name: String,
+    pub entity_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BedrockPlayerListDelta {
+    pub joined: Vec<BedrockPlayerListEntry>,
+    pub left: Vec<String>,
+}
+
+/// Bedrock SetTime (0x0a). Returns `(started, time_of_day)`.
+pub fn parse_bedrock_set_time(body: &[u8]) -> Result<(bool, i64), String> {
+    if body.first() != Some(&0x0a) {
+        return Err("unexpected set time packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let time = cursor.signed_var_i32()? as i64;
+    let started = if cursor.remaining() > 0 { cursor.bool()? } else { true };
+    Ok((started, time))
+}
+
+/// Bedrock RemoveEntity (0x0e).
+pub fn parse_bedrock_remove_entity(body: &[u8]) -> Result<i64, String> {
+    if body.first() != Some(&0x0e) {
+        return Err("unexpected remove entity packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    cursor.entity_runtime_id()
+}
+
+/// Bedrock UpdateBlock (0x16). Returns a Java-style block change when flags
+/// indicate a network block update. 1.1.x GenisysPro layout: blockId as
+/// unsigned VarInt, then (flags<<4)|data as unsigned VarInt.
+pub fn parse_bedrock_update_block(body: &[u8]) -> Result<Option<jp::BlockChange>, String> {
+    if body.first() != Some(&0x16) {
+        return Err("unexpected update block packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let (x, y, z) = cursor.block_pos()?;
+    let block_id = cursor.unsigned_var_u32()? as u16;
+    let flags_and_data = cursor.unsigned_var_u32()?;
+    let flags = flags_and_data >> 4;
+    let data = (flags_and_data & 0x0f) as u16;
+    if flags & 0x02 == 0 {
+        return Ok(None);
+    }
+    Ok(Some(jp::BlockChange {
+        x,
+        y,
+        z,
+        state: crate::save::state_from_parts(block_id, data),
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BedrockMovePlayer {
+    pub id: i64,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Bedrock MovePlayer (0x13, protocol 113).
+pub fn parse_bedrock_move_player(body: &[u8]) -> Result<Option<BedrockMovePlayer>, String> {
+    if body.first() != Some(&0x13) {
+        return Err("unexpected move player packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let id = cursor.entity_runtime_id()?;
+    let x = cursor.f32_le()? as f64;
+    let y = cursor.f32_le()? as f64;
+    let z = cursor.f32_le()? as f64;
+    let pitch = cursor.f32_le()?;
+    let yaw = cursor.f32_le()?;
+    let _head_yaw = cursor.f32_le()?;
+    let mode = cursor.u8()?;
+    let _on_ground = cursor.bool()?;
+    let _riding_eid = cursor.entity_runtime_id()?;
+    if mode == 2 || mode == 3 {
+        // teleport/respawn modes have extra fields we don't need for now.
+    }
+    Ok(Some(BedrockMovePlayer { id, x, y, z, yaw, pitch }))
+}
+
+/// Bedrock MoveEntity (0x12, protocol 113).
+pub fn parse_bedrock_move_entity(body: &[u8]) -> Result<Option<jp::EntityTeleport>, String> {
+    if body.first() != Some(&0x12) {
+        return Err("unexpected move entity packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let id = cursor.entity_runtime_id()?;
+    let x = cursor.f32_le()? as f64;
+    let y = cursor.f32_le()? as f64;
+    let z = cursor.f32_le()? as f64;
+    let pitch = cursor.u8()? as f32 * (360.0 / 256.0);
+    let yaw = cursor.u8()? as f32 * (360.0 / 256.0);
+    let head_yaw = cursor.u8()? as f32 * (360.0 / 256.0);
+    let _flags = if cursor.remaining() > 0 { cursor.u8()? } else { 0 };
+    let yaw = if yaw != 0.0 { yaw } else { head_yaw };
+    Ok(Some(jp::EntityTeleport { id, x, y, z, yaw, pitch }))
+}
+
+/// Bedrock AddPlayer (0x0c, protocol 113) - minimal position/id parse.
+pub fn parse_bedrock_add_player(body: &[u8]) -> Result<Option<jp::SpawnEntity>, String> {
+    if body.first() != Some(&0x0c) {
+        return Err("unexpected add player packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let _uuid = cursor.uuid()?;
+    let _username = cursor.string()?;
+    let _entity_unique = cursor.signed_var_i64()?;
+    let runtime_id = cursor.entity_runtime_id()?;
+    let x = cursor.f32_le()? as f64;
+    let y = cursor.f32_le()? as f64;
+    let z = cursor.f32_le()? as f64;
+    let _motion_x = cursor.f32_le()?;
+    let _motion_y = cursor.f32_le()?;
+    let _motion_z = cursor.f32_le()?;
+    let pitch = cursor.f32_le()?;
+    let yaw = cursor.f32_le()?;
+    let _head_yaw = cursor.f32_le()?;
+    Ok(Some(jp::SpawnEntity {
+        id: runtime_id,
+        uuid: String::new(),
+        kind: "player".to_owned(),
+        x,
+        y,
+        z,
+        yaw,
+        pitch,
+    }))
+}
+
+/// Bedrock AddEntity (0x0d, protocol 113) - minimal position/id parse.
+pub fn parse_bedrock_add_entity(body: &[u8]) -> Result<Option<jp::SpawnEntity>, String> {
+    if body.first() != Some(&0x0d) {
+        return Err("unexpected add entity packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let _entity_unique = cursor.signed_var_i64()?;
+    let runtime_id = cursor.entity_runtime_id()?;
+    let kind_id = cursor.unsigned_var_u32()?;
+    let x = cursor.f32_le()? as f64;
+    let y = cursor.f32_le()? as f64;
+    let z = cursor.f32_le()? as f64;
+    let _motion_x = cursor.f32_le()?;
+    let _motion_y = cursor.f32_le()?;
+    let _motion_z = cursor.f32_le()?;
+    let pitch = cursor.f32_le()?;
+    let yaw = cursor.f32_le()?;
+    Ok(Some(jp::SpawnEntity {
+        id: runtime_id,
+        uuid: String::new(),
+        kind: format!("bedrock:{kind_id}"),
+        x,
+        y,
+        z,
+        yaw,
+        pitch,
+    }))
+}
+
+fn encode_bedrock_var_i32(value: i32) -> Vec<u8> {
+    let zigzag = ((value << 1) ^ (value >> 31)) as u32;
+    encode_bedrock_var_u32(zigzag)
+}
+
+fn encode_bedrock_var_u32(value: u32) -> Vec<u8> {
+    let mut v = value;
+    let mut out = Vec::new();
+    loop {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            byte |= 0x80;
+            out.push(byte);
+        } else {
+            out.push(byte);
+            break;
+        }
+    }
+    out
+}
+
+fn encode_bedrock_string_bytes(value: &str) -> Vec<u8> {
+    let mut out = encode_bedrock_var_u32(value.len() as u32);
+    out.extend_from_slice(value.as_bytes());
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_start_game(runtime_id: i64) -> Vec<u8> {
+    let mut out = vec![0x0b];
+    out.extend_from_slice(&encode_bedrock_var_i32(1)); // unique
+    out.extend_from_slice(&encode_bedrock_var_i32(runtime_id as i32));
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // gamemode
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&64.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // seed
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // dimension
+    out.extend_from_slice(&encode_bedrock_var_u32(1)); // generator
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // world gamemode
+    out.extend_from_slice(&encode_bedrock_var_u32(1)); // difficulty
+    out.extend_from_slice(&encode_bedrock_var_i32(0)); // spawn x
+    out.extend_from_slice(&encode_bedrock_var_u32(64)); // spawn y
+    out.extend_from_slice(&encode_bedrock_var_i32(0)); // spawn z
+    out.push(0); // hasAchievementsDisabled
+    out.extend_from_slice(&encode_bedrock_var_i32(0)); // dayCycle
+    out.push(0); // edu
+    out.push(0); // rain
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.push(0); // multiplayer
+    out.push(0); // lan broadcast
+    out.push(0); // xbox live
+    out.push(0); // commands
+    out.push(0); // texture required
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // game rules
+    out.push(0); // bonus chest
+    out.push(0); // trust players
+    out.extend_from_slice(&encode_bedrock_var_i32(0)); // default permission
+    out.extend_from_slice(&encode_bedrock_var_i32(4)); // xbox live broadcast mode
+    out.extend_from_slice(&encode_bedrock_string_bytes("")); // level id
+    out.extend_from_slice(&encode_bedrock_string_bytes("world")); // world name
+    out.extend_from_slice(&encode_bedrock_string_bytes("")); // premium world template
+    out.push(0); // unknown bool
+    out.extend_from_slice(&0i64.to_le_bytes()); // current tick
+    out.extend_from_slice(&encode_bedrock_var_i32(0)); // enchantment seed
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_full_chunk(chunk_x: i32, chunk_z: i32, block_id: u8) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.push(1); // subchunk count
+    payload.push(0); // version
+    payload.extend(std::iter::repeat(block_id).take(4096));
+    payload.extend(std::iter::repeat(0u8).take(2048)); // meta
+    payload.extend(std::iter::repeat(0xffu8).take(2048)); // sky
+    payload.extend(std::iter::repeat(0u8).take(2048)); // block light
+    payload.extend(std::iter::repeat(0u8).take(512)); // height map i16
+    payload.extend(std::iter::repeat(1u8).take(256)); // biomes
+    payload.push(0); // border block count
+    payload.extend_from_slice(&encode_bedrock_var_u32(0)); // extra data count
+    let mut out = vec![0x3a];
+    out.extend_from_slice(&encode_bedrock_var_i32(chunk_x));
+    out.extend_from_slice(&encode_bedrock_var_i32(chunk_z));
+    out.extend_from_slice(&encode_bedrock_var_u32(payload.len() as u32));
+    out.extend_from_slice(&payload);
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_move_player(id: i64, x: f32, y: f32, z: f32) -> Vec<u8> {
+    let mut out = vec![0x13];
+    out.extend_from_slice(&encode_bedrock_var_i32(id as i32));
+    out.extend_from_slice(&x.to_le_bytes());
+    out.extend_from_slice(&y.to_le_bytes());
+    out.extend_from_slice(&z.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes()); // pitch
+    out.extend_from_slice(&90.0f32.to_le_bytes()); // yaw
+    out.extend_from_slice(&90.0f32.to_le_bytes()); // head yaw
+    out.push(0); // mode
+    out.push(1); // on ground
+    out.extend_from_slice(&encode_bedrock_var_i32(0)); // riding eid
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_move_entity(id: i64, x: f32, y: f32, z: f32) -> Vec<u8> {
+    let mut out = vec![0x12];
+    out.extend_from_slice(&encode_bedrock_var_i32(id as i32));
+    out.extend_from_slice(&x.to_le_bytes());
+    out.extend_from_slice(&y.to_le_bytes());
+    out.extend_from_slice(&z.to_le_bytes());
+    out.push(0); // pitch byte
+    out.push(64); // yaw byte
+    out.push(64); // head yaw byte
+    out.push(0); // flags
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_add_entity(id: i64, kind: u32, x: f32, y: f32, z: f32) -> Vec<u8> {
+    let mut out = vec![0x0d];
+    out.extend_from_slice(&encode_bedrock_var_i32(id as i32)); // unique
+    out.extend_from_slice(&encode_bedrock_var_i32(id as i32)); // runtime
+    out.extend_from_slice(&encode_bedrock_var_u32(kind));
+    out.extend_from_slice(&x.to_le_bytes());
+    out.extend_from_slice(&y.to_le_bytes());
+    out.extend_from_slice(&z.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&0.0f32.to_le_bytes());
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // attributes
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // metadata
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // links
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_remove_entity(id: i64) -> Vec<u8> {
+    let mut out = vec![0x0e];
+    out.extend_from_slice(&encode_bedrock_var_i32(id as i32));
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_set_time(time: i32) -> Vec<u8> {
+    let mut out = vec![0x0a];
+    out.extend_from_slice(&encode_bedrock_var_i32(time));
+    out.push(1);
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_update_block(x: i32, y: i32, z: i32, block_id: u32, data: u32) -> Vec<u8> {
+    let mut out = vec![0x16];
+    out.extend_from_slice(&encode_bedrock_var_i32(x));
+    out.extend_from_slice(&encode_bedrock_var_u32(y as u32));
+    out.extend_from_slice(&encode_bedrock_var_i32(z));
+    out.extend_from_slice(&encode_bedrock_var_u32(block_id));
+    out.extend_from_slice(&encode_bedrock_var_u32((0x02 << 4) | (data & 0x0f)));
+    out
+}
+
+#[cfg(test)]
+fn test_bedrock_player_list_add(name: &str, entity_id: i64) -> Vec<u8> {
+    let mut out = vec![0x3f, 0x00]; // add
+    out.extend_from_slice(&encode_bedrock_var_u32(1));
+    out.extend_from_slice(&[1u8; 16]); // uuid
+    out.extend_from_slice(&encode_bedrock_var_i32(entity_id as i32));
+    out.extend_from_slice(&encode_bedrock_string_bytes(name));
+    out.extend_from_slice(&encode_bedrock_string_bytes("")); // skin id
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // skin bytes
+    out.extend_from_slice(&encode_bedrock_var_u32(0)); // cape bytes
+    out.extend_from_slice(&encode_bedrock_string_bytes("")); // model
+    out.extend_from_slice(&encode_bedrock_string_bytes("")); // geom name
+    out.extend_from_slice(&encode_bedrock_string_bytes("")); // geom data
+    out.extend_from_slice(&encode_bedrock_string_bytes("")); // xuid
+    out
+}
+
+/// Bedrock PlayerList (0x3f, protocol 113).
+pub fn parse_bedrock_player_list(body: &[u8]) -> Result<BedrockPlayerListDelta, String> {
+    if body.first() != Some(&0x3f) {
+        return Err("unexpected player list packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let action = cursor.u8()?;
+    let count = cursor.unsigned_var_u32()? as usize;
+    let mut delta = BedrockPlayerListDelta { joined: Vec::new(), left: Vec::new() };
+    for _ in 0..count {
+        let uuid = cursor.uuid()?;
+        if action == 0 {
+            let entity_id = cursor.entity_runtime_id()?;
+            let name = cursor.string()?;
+            let _skin_id = cursor.string()?;
+            let _skin = cursor.bytes()?;
+            let _cape = cursor.bytes()?;
+            let _model = cursor.string()?;
+            let _geom_name = cursor.string()?;
+            let _geom_data = cursor.string()?;
+            let _xuid = cursor.string()?;
+            delta.joined.push(BedrockPlayerListEntry { name, entity_id });
+        } else {
+            delta.left.push(uuid);
+        }
+    }
+    Ok(delta)
+}
+
+/// Bedrock FullChunkData (0x3a, protocol 113). Parses the legacy 1.1.x
+/// subchunk format: count + 16 subchunks (ids+data+skylight+blocklight), then
+/// 256 height bytes, 256 biomes, border block count, extra data, and NBT tiles.
+pub fn parse_bedrock_full_chunk(body: &[u8]) -> Result<Option<jp::JavaChunk>, String> {
+    if body.first() != Some(&0x3a) {
+        return Err("unexpected full chunk data packet".to_owned());
+    }
+    let mut cursor = BedrockCursor::new(&body[1..]);
+    let chunk_x = cursor.signed_var_i32()?;
+    let chunk_z = cursor.signed_var_i32()?;
+    let data = cursor.bytes()?;
+    let mut data_cursor = BedrockCursor::new(&data);
+    if data_cursor.remaining() < 1 {
+        return Ok(None);
+    }
+    let subchunk_count = data_cursor.u8()? as usize;
+    let mut chunk = WorldChunk::new(chunk_x, chunk_z);
+    let mut block_entities = Vec::new();
+
+    for section_y in 0..subchunk_count.min(16) {
+        if data_cursor.remaining() < 1 {
+            break;
+        }
+        let version = data_cursor.u8()?;
+        if version != 0 {
+            // Unknown/newer subchunk format; stop rather than misparse.
+            break;
+        }
+        if data_cursor.remaining() < 4096 + 2048 + 2048 + 2048 {
+            break;
+        }
+        let ids = data_cursor.take(4096)?;
+        let meta = data_cursor.take(2048)?;
+        let sky = data_cursor.take(2048)?;
+        let block_light = data_cursor.take(2048)?;
+        let base_y = section_y as i32 * 16;
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let index = (x << 8) | (z << 4) | y;
+                    let id = ids[index] as u16;
+                    let nibble_index = (x << 7) | (z << 3) | (y >> 1);
+                    let nibble_byte = meta[nibble_index];
+                    let data_nibble = if (y & 1) == 0 { nibble_byte & 0x0f } else { nibble_byte >> 4 };
+                    let sky_byte = sky[nibble_index];
+                    let sky_nibble = if (y & 1) == 0 { sky_byte & 0x0f } else { sky_byte >> 4 };
+                    let light_byte = block_light[nibble_index];
+                    let light_nibble = if (y & 1) == 0 { light_byte & 0x0f } else { light_byte >> 4 };
+                    let wy = base_y + y as i32;
+                    chunk.set_block_parts(x as i32, wy, z as i32, id, data_nibble as u16);
+                    let linear = crate::save::block_index(x as i32, wy, z as i32);
+                    chunk.sky_light[linear] = sky_nibble;
+                    chunk.block_light[linear] = light_nibble;
+                }
+            }
+        }
+    }
+
+    if data_cursor.remaining() >= 512 {
+        let _height_map = data_cursor.take(512)?; // 256 little-endian i16 heights in 1.1.x
+    }
+    if data_cursor.remaining() >= 256 {
+        let biomes = data_cursor.take(256)?;
+        chunk.biomes.copy_from_slice(biomes);
+    }
+    if data_cursor.remaining() >= 1 {
+        let border_count = data_cursor.u8()? as usize;
+        let skip = border_count.saturating_mul(1);
+        if data_cursor.remaining() >= skip {
+            let _ = data_cursor.take(skip)?;
+        }
+    }
+    if data_cursor.remaining() > 0 {
+        if let Ok(extra_count) = data_cursor.unsigned_var_u32() {
+            for _ in 0..extra_count {
+                if data_cursor.remaining() < 4 { break; }
+                let _ = data_cursor.signed_var_i32();
+                if data_cursor.remaining() < 2 { break; }
+                let _ = data_cursor.u16_le();
+            }
+        }
+    }
+    // Remaining bytes may contain NBT tile entities.
+    while data_cursor.remaining() > 0 {
+        let start = data_cursor.offset;
+        match crate::save::parse_nbt_with_consumed(&data_cursor.data[start..]) {
+            Ok((nbt, used)) => {
+                data_cursor.offset += used;
+                let x = nbt.get("x").and_then(crate::save::Nbt::as_i32).unwrap_or(chunk_x * 16);
+                let y = nbt.get("y").and_then(crate::save::Nbt::as_i32).unwrap_or(0);
+                let z = nbt.get("z").and_then(crate::save::Nbt::as_i32).unwrap_or(chunk_z * 16);
+                block_entities.push((x, y, z, nbt));
+            }
+            Err(_) => break,
+        }
+    }
+
+    Ok(Some(jp::JavaChunk { chunk, block_entities }))
 }
 
 /// Open a Java TCP session, send handshake/login start and read through Join
@@ -2322,10 +3039,40 @@ mod tests {
             PlayerListDelta { joined: vec!["Bob".to_owned()], left: Vec::new() }
         );
 
-        let start = [0x03, 7, 0, 0, 0, 0];
-        assert_eq!(parse_bedrock_start_game(&start).expect("start game"), 7);
+        let start = [0x0b, 14, 18, 0, 0, 0]; // unique=7, runtime=9 (zigzag)
+        assert_eq!(parse_bedrock_start_game(&start).expect("start game"), 9);
+        let legacy = [0x03, 14, 0, 0, 0, 0]; // unique=7 zigzag
+        assert_eq!(parse_bedrock_legacy_start_game(&legacy).expect("legacy start"), 7);
         let text = bedrock_text_packet("Bob", "hi");
         assert_eq!(parse_bedrock_text(&text).expect("text"), ("Bob".to_owned(), "hi".to_owned()));
+
+        assert_eq!(parse_bedrock_set_time(&test_bedrock_set_time(6000)).expect("time"), (true, 6000));
+        assert_eq!(parse_bedrock_remove_entity(&test_bedrock_remove_entity(77)).expect("remove"), 77);
+        let block = parse_bedrock_update_block(&test_bedrock_update_block(1, 64, 2, 3, 1))
+            .expect("update")
+            .expect("block change");
+        assert_eq!(block.state, crate::save::state_from_parts(3, 1));
+        let moved = parse_bedrock_move_player(&test_bedrock_move_player(9, 1.0, 64.0, 2.0))
+            .expect("move player")
+            .expect("move");
+        assert_eq!(moved.id, 9);
+        let ent = parse_bedrock_move_entity(&test_bedrock_move_entity(9, 2.0, 65.0, 3.0))
+            .expect("move entity")
+            .expect("entity");
+        assert_eq!(ent.id, 9);
+        let add = parse_bedrock_add_entity(&test_bedrock_add_entity(55, 32, 3.0, 64.0, 4.0))
+            .expect("add entity")
+            .expect("spawn");
+        assert_eq!(add.id, 55);
+        let list = parse_bedrock_player_list(&test_bedrock_player_list_add("Bob", 7)).expect("list");
+        assert_eq!(list.joined.len(), 1);
+        assert_eq!(list.joined[0].name, "Bob");
+        let chunk = parse_bedrock_full_chunk(&test_bedrock_full_chunk(2, -1, 1))
+            .expect("chunk")
+            .expect("decoded");
+        assert_eq!(chunk.chunk.x, 2);
+        assert_eq!(chunk.chunk.z, -1);
+        assert_eq!(chunk.chunk.get_block(0, 0, 0), crate::save::state_from_parts(1, 0));
     }
 
     #[test]
@@ -2480,5 +3227,90 @@ mod tests {
         server.join().expect("server thread");
         clear_session();
         assert!(remote_chunk(3, -4).is_none());
+    }
+
+    #[test]
+    fn bedrock_live_session_syncs_protocol113_packets() {
+        let _guard = NETWORK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let server = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        server.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let port = server.local_addr().expect("addr").port();
+        let server_id = "MCPE;Bedrock play;137;1.1.5";
+        let peer = thread::spawn(move || {
+            let mut buffer = [0u8; 8192];
+            let (read, client) = server.recv_from(&mut buffer).expect("ping");
+            assert_eq!(buffer[0], 0x01);
+            let mut pong = vec![0x1cu8];
+            pong.extend_from_slice(&0x1122u64.to_be_bytes());
+            pong.extend_from_slice(&42u64.to_be_bytes());
+            pong.extend_from_slice(&RAKNET_MAGIC);
+            pong.extend_from_slice(&(server_id.len() as u16).to_be_bytes());
+            pong.extend_from_slice(server_id.as_bytes());
+            assert_eq!(read, 33);
+            server.send_to(&pong, client).expect("pong");
+
+            let (_, _) = server.recv_from(&mut buffer).expect("request 1");
+            server.send_to(&open_connection_reply_1(42, None, 1400), client).expect("reply 1");
+            let (_, _) = server.recv_from(&mut buffer).expect("request 2");
+            server.send_to(&open_connection_reply_2(42, 0x1234, 1400), client).expect("reply 2");
+            let (read, _) = server.recv_from(&mut buffer).expect("ack reply 2");
+            assert_eq!(parse_ack(&buffer[..read]).expect("ack"), vec![0]);
+
+            let (read, _) = server.recv_from(&mut buffer).expect("connection request");
+            let frames = parse_frame_set(&buffer[..read]).expect("request frame");
+            let request = &frames.frames[0].body;
+            let request_time = u64::from_be_bytes(request[1..9].try_into().expect("time"));
+            let accepted = connection_request_accepted(&client.ip(), client.port(), request_time, request_time + 1);
+            server.send_to(&frame_set(0, &accepted, 3), client).expect("accepted");
+            let (read, _) = server.recv_from(&mut buffer).expect("ack accepted");
+            assert_eq!(parse_ack(&buffer[..read]).expect("ack"), vec![0]);
+
+            let (_, _) = server.recv_from(&mut buffer).expect("new incoming");
+            server.send_to(&encode_ack(1), client).expect("ack incoming");
+
+            let (read, _) = server.recv_from(&mut buffer).expect("login batch");
+            let frames = parse_frame_set(&buffer[..read]).expect("login frame");
+            let packets = parse_bedrock_batch(&frames.frames[0].body).expect("login packets");
+            assert_eq!(packets[0][0], 0x01);
+
+            let play_status = bedrock_batch_zlib(&[vec![0x02, 0, 0, 0, 0]]);
+            server.send_to(&frame_set(3, &play_status, 3), client).expect("play status");
+            let start = test_bedrock_start_game(9);
+            let chunk = test_bedrock_full_chunk(1, 2, 1);
+            let add = test_bedrock_add_entity(55, 32, 3.0, 64.0, 4.0);
+            let move_e = test_bedrock_move_entity(55, 4.0, 64.0, 5.0);
+            let move_p = test_bedrock_move_player(9, 10.0, 64.0, -2.0);
+            let time = test_bedrock_set_time(6000);
+            let list = test_bedrock_player_list_add("Bob", 7);
+            let batch = bedrock_batch_zlib(&[start, chunk, add, move_e, move_p, time, list]);
+            server.send_to(&frame_set(4, &batch, 3), client).expect("play batch");
+
+            // allow client to process
+            let _ = server.recv_from(&mut buffer);
+        });
+
+        let session = parse_address(&format!("127.0.0.1:{port}")).expect("session");
+        start_session(&session);
+        let mut events = Vec::new();
+        for _ in 0..120 {
+            events.extend(drain_events());
+            if events.iter().any(|event| matches!(event, PlayEvent::TimeUpdate { .. }))
+                && remote_chunk(1, 2).is_some()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        events.extend(drain_events());
+        clear_session();
+        peer.join().expect("peer");
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::Status(info) if info.phase == SessionPhase::Online)));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::LocalPlayer { entity_id: 9 })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::Chunk { x: 1, z: 2 })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::EntitySpawn { id: 55, .. })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::EntityMove { id: 55, .. })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerPosition { .. })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::TimeUpdate { time_of_day: 6000, .. })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
