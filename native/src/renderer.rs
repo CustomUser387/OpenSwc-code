@@ -1321,6 +1321,23 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::UseBed { entity_id, x, y, z } => {
+                crate::events::emit(
+                    "entity_use_bed",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("x", crate::events::Field::Number(x as f64)),
+                        ("y", crate::events::Field::Number(y as f64)),
+                        ("z", crate::events::Field::Number(z as f64)),
+                    ],
+                );
+            }
+            PlayEvent::Camera { camera_id } => {
+                crate::events::emit(
+                    "camera_set",
+                    &[("camera_id", crate::events::Field::Number(camera_id as f64))],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",
@@ -1484,5 +1501,6 @@ pub fn run() -> c_int {
     }
     0
 }
+
 
 

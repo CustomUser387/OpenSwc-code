@@ -455,3 +455,9 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Entity Equipment  x3F, Entity Effect  x4F, Remove Entity Effect  x33, Named Sound Effect  x19, Sound Effect  x49; added minimal slot/NBT skip helpers in decoder cursor.
 - Network emits PlayEvent variants; renderer emits entity_equipment, entity_effect, entity_effect_remove, sound_effect (named sound also attempts best-effort local audio by id).
 - Host tests: 93/93 pass. build_all not rerun in this slice yet.
+
+## 2026-11-30 - Java 340 use bed/camera (P6)
+
+- Added Java 340 decoders/tests: Use Bed  x30, Camera  x39.
+- Network emits PlayEvent::UseBed/Camera; renderer emits entity_use_bed, camera_set.
+- Host tests: 94/94 pass. build_all not rerun in this slice yet.

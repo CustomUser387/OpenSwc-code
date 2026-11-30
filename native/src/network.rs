@@ -267,6 +267,15 @@ pub enum PlayEvent {
         volume: f32,
         pitch: f32,
     },
+    UseBed {
+        entity_id: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+    },
+    Camera {
+        camera_id: i32,
+    },
     Disconnect {
         reason: String,
     },
@@ -1129,6 +1138,14 @@ fn java_play_session(
             Some(0x49) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (sound_id, category, x, y, z, volume, pitch) = jp::parse_sound_effect(&body)?;
                 publish(generation, PlayEvent::SoundEffect { sound_id, category, x, y, z, volume, pitch });
+            }
+            Some(0x30) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, x, y, z) = jp::parse_use_bed(&body)?;
+                publish(generation, PlayEvent::UseBed { entity_id, x, y, z });
+            }
+            Some(0x39) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let camera_id = jp::parse_camera(&body)?;
+                publish(generation, PlayEvent::Camera { camera_id });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
@@ -3510,6 +3527,8 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
+
+
 
 
 

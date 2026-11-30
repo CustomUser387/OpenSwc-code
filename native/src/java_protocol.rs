@@ -231,6 +231,13 @@ fn sign_extend(value: u64, bits: u32) -> i64 {
     ((value << shift) as i64) >> shift
 }
 
+fn encode_position(x: i32, y: i32, z: i32) -> [u8; 8] {
+    let packed = (((x as i64 & 0x3ff_ffff) as u64) << 38)
+        | (((y as i64 & 0xfff) as u64) << 26)
+        | ((z as i64 & 0x3ff_ffff) as u64);
+    packed.to_be_bytes()
+}
+
 /// Java `Position`: 26-bit X/Z and 12-bit Y, big-endian in one Long.
 fn read_position(cursor: &mut Cursor<'_>) -> Result<(i32, i32, i32), String> {
     let packed = cursor.i64()? as u64;
@@ -827,6 +834,22 @@ pub fn parse_sound_effect(body: &[u8]) -> Result<(i32, i32, f64, f64, f64, f32, 
     Ok((sound_id, category, x, y, z, volume, pitch))
 }
 
+/// Parse `Use Bed` (0x30).
+pub fn parse_use_bed(body: &[u8]) -> Result<(i32, i32, i32, i32), String> {
+    check_id(body, 0x30, "use bed")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let (x, y, z) = read_position(&mut cursor)?;
+    Ok((entity_id, x, y, z))
+}
+
+/// Parse `Camera` (0x39).
+pub fn parse_camera(body: &[u8]) -> Result<i32, String> {
+    check_id(body, 0x39, "camera")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    Ok(cursor.varint()?)
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1227,7 +1250,23 @@ mod tests {
         assert!((vol - 1.0).abs() < 0.001);
         assert!((pitch - 1.0).abs() < 0.001);
     }
+
+    #[test]
+    fn use_bed_and_camera_decode() {
+        let mut bed = vec![0x30];
+        bed.extend_from_slice(&encode_varint(7));
+        bed.extend_from_slice(&encode_position(1, 64, -2));
+        assert_eq!(parse_use_bed(&bed).expect("bed"), (7, 1, 64, -2));
+
+        let mut cam = vec![0x39];
+        cam.extend_from_slice(&encode_varint(42));
+        assert_eq!(parse_camera(&cam).expect("cam"), 42);
+    }
 }
+
+
+
+
 
 
 
