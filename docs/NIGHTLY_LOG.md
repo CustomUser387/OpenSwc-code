@@ -267,12 +267,25 @@
   both ABIs, Lua **5/5**, signed APK and assets **1336/1336** byte-identical.
   Strings: arm64 2263/25048 shared (9.0%); armv7 2209/29995 shared (7.4%).
 
+- Extended `native/src/network.rs` with unencrypted Java login/join: handshake
+  uses login state 2, Login Start sends the `player_name` setting (default Steve),
+  Login Success/disconnect Chat JSON is parsed, encryption requests fail with an
+  explicit message, and Join Game completes the session. Added local fake-server
+  host tests plus `runtime.info().session_phase` and Lua `pm.NetworkStatus`; the
+  Multiplayer connect item now starts a real worker instead of only showing a toast.
+- Serialized UI tests with a process-global lock: the screen stack is shared by
+  the Android app, so concurrent host tests occasionally raced and failed.
+- Full `tools/build_all.ps1` rerun after the network/UI change: host tests
+  **59/59**, native libs build, Gradle `assembleDebug` succeeds, exports **10/10**
+  both ABIs, Lua **5/5**, signed APK and assets **1336/1336** byte-identical.
+  Strings: arm64 2263/25048 shared (9.0%); armv7 2206/29995 shared (7.4%).
+
 ### Current next actions
 
 1. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (fog, daylight,
    water, dynamic lights) into the custom terrain shader where feasible.
-2. Extend network status probes to full RakNet/Java login, encryption and game
-   packet batches.
+2. Add encrypted Java sessions, Bedrock login packets, connected control
+   messages and game packet batches.
 3. Add Lua-defined widget/window drawing on top of the native menu/HUD.
 4. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
 5. Run the fixed-seed emulator checklist and record fresh semantic comparisons.

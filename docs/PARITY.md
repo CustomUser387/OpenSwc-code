@@ -87,9 +87,10 @@ each session.
 | Dynamic exports, arm64-v8a | **10/10** (9 JNI + `ANativeActivity_onCreate`), no extras |
 | Dynamic exports, armeabi-v7a | **10/10**, no extras |
 | Lua 5.4.9 `luac -p` | **5/5** modules parse |
-| Host unit tests | **55/55** pass: Lua VM + 145-function `g.*` surface, RakNet offline handshake/reliable frames, Java status codecs, Bedrock batches, sounds.json/positional audio, NBT/Anvil/JSON saves, Cuberite prefab loader, worldgen surface cubes, greedy terrain mesh culling/determinism, structure-edit mesh reflection, player movement/ground collision/look clamping, lighting/fog parameters, events/chat/storage/settings/entities and localized menus |
-| Printable strings, arm64 stub | 2263 of 25 048 (9.0%); rebuilt side contains 13 047 strings |
-| Printable strings, armv7 stub | 2209 of 29 995 (7.4%); rebuilt side contains 13 142 strings |
+| Host unit tests | **59/59** pass: Lua VM + 145-function `g.*` surface, RakNet offline handshake/reliable frames, Java login/join codecs with local fake-server sessions, Bedrock batches, sounds.json/positional audio, NBT/Anvil/JSON saves, Cuberite prefab loader, worldgen surface cubes, greedy terrain mesh culling/determinism, structure-edit mesh reflection, player movement/ground collision/look clamping, lighting/fog parameters,
+  Java login/join and Lua network status, events/chat/storage/settings/entities and localized menus |
+| Printable strings, arm64 stub | 2263 of 25 048 (9.0%); rebuilt side contains 13 060 strings |
+| Printable strings, armv7 stub | 2206 of 29 995 (7.4%); rebuilt side contains 13 173 strings |
 
 The low string retention is expected: only the launcher, JNI surface, lifecycle
 glue, worldgen and Lua source are present; engine strings, localized UI text and

@@ -271,7 +271,21 @@ pub fn activate() -> Option<&'static str> {
             navigate(Screen::World);
             crate::events::emit("world_enter", &[("source", Field::from("menu"))]);
         }
-        "connect" => toast("multiplayer.status.pinging"),
+        "connect" => {
+            // The multiplayer list keeps the selected server in the shared
+            // target, so activating it restarts the non-blocking login worker
+            // and enters the world screen just like `Level:open()` does.
+            if let Some(session) = crate::network::current_target() {
+                crate::network::start_session(&session);
+                navigate(Screen::World);
+                crate::events::emit(
+                    "world_enter",
+                    &[("online", Field::Bool(true))],
+                );
+            } else {
+                toast("ui.add_server");
+            }
+        }
         "add_server" => toast("ui.add_server"),
         "language" => cycle_locale(),
         "video" | "controls" | "general" => toast(&item.key),
@@ -311,8 +325,13 @@ pub fn poll_input() {
 mod tests {
     use super::*;
 
+    // The screen stack is process-global because the Android entry point owns
+    // one UI state for the whole application; tests must not race on it.
+    static UI_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn main_menu_navigation_and_back() {
+        let _guard = UI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::localization::set_locale("en_US");
         reset();
         assert_eq!(current_screen(), Screen::MainMenu);
@@ -328,6 +347,7 @@ mod tests {
 
     #[test]
     fn settings_cycle_persists_locale() {
+        let _guard = UI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         crate::localization::set_locale("en_US");
         navigate(Screen::Settings);

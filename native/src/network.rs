@@ -32,6 +32,9 @@ pub struct NetworkSession {
     pub port: u16,
     pub java: bool,
     pub protocol: i32,
+    /// Player name sent in Java `Login Start`. Defaults to the recovered
+    /// launcher value and can be overridden by the `player_name` setting.
+    pub username: String,
 }
 
 static TARGET: Mutex<Option<NetworkSession>> = Mutex::new(None);
@@ -45,11 +48,16 @@ pub fn parse_address(value: &str) -> Result<NetworkSession, NetworkError> {
         return Err(NetworkError::InvalidUtf8);
     }
     let java = port == 25565;
+    let username = crate::settings::get("player_name")
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .filter(|name| !name.is_empty() && name.len() <= 16)
+        .unwrap_or_else(|| "Steve".to_owned());
     Ok(NetworkSession {
         host: host.to_owned(),
         port,
         java,
         protocol: if java { JAVA_PROTOCOL_1_12_2 } else { 0 },
+        username,
     })
 }
 
@@ -166,7 +174,11 @@ fn probe(session: &NetworkSession) -> SessionInfo {
         error: String::new(),
     };
     let started = Instant::now();
-    let result = if session.java { probe_java(session) } else { probe_bedrock(session) };
+    let result = if session.java {
+        java_login(session).map(|login| login.username)
+    } else {
+        probe_bedrock(session)
+    };
     info.latency_ms = started.elapsed().as_millis() as u64;
     match result {
         Ok(server_id) => {
@@ -224,7 +236,8 @@ fn probe_bedrock(session: &NetworkSession) -> Result<String, String> {
     Ok(pong.server_id)
 }
 
-fn probe_java(session: &NetworkSession) -> Result<String, String> {
+#[allow(dead_code)] // retained for the server-list status query path
+fn java_status_probe(session: &NetworkSession) -> Result<String, String> {
     let target = resolve(session)?;
     supported_java_protocol(session.protocol).map_err(|e| e.to_string())?;
     let mut stream = TcpStream::connect_timeout(&target, Duration::from_secs(2))
@@ -239,6 +252,86 @@ fn probe_java(session: &NetworkSession) -> Result<String, String> {
     stream.write_all(&java_packet(&ping)).map_err(|e| e.to_string())?;
     let body = read_java_packet(&mut stream).map_err(|e| e.to_string())?;
     parse_java_status(&body)
+}
+
+/// Result of a Java login that reached `Join Game` without encryption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JavaLogin {
+    pub username: String,
+    pub uuid: String,
+}
+
+/// Extract a Chat JSON `text` field without depending on a full chat parser.
+fn json_text_field(value: &str) -> Option<String> {
+    let parsed = crate::json::parse(value).ok()?;
+    if let Some(text) = parsed.as_str() {
+        return Some(text.to_owned());
+    }
+    parsed.get("text").and_then(crate::json::Json::as_str).map(str::to_owned)
+}
+
+/// Parse Java `Login Success` (0x02 on protocol 340).
+pub fn parse_java_login_success(body: &[u8]) -> Result<JavaLogin, String> {
+    if body.first() != Some(&0x02) {
+        return Err("unexpected login success packet".to_owned());
+    }
+    let text = std::str::from_utf8(&body[1..]).map_err(|e| e.to_string())?;
+    let value = crate::json::parse(text)?;
+    let uuid = value
+        .get("uuid")
+        .and_then(crate::json::Json::as_str)
+        .ok_or("missing login uuid")?
+        .to_owned();
+    let username = value
+        .get("name")
+        .and_then(crate::json::Json::as_str)
+        .ok_or("missing login username")?
+        .to_owned();
+    Ok(JavaLogin { username, uuid })
+}
+
+/// Parse Java `Disconnect` during login (0x00).
+pub fn parse_java_disconnect(body: &[u8]) -> Result<String, String> {
+    if body.first() != Some(&0x00) {
+        return Err("unexpected login disconnect packet".to_owned());
+    }
+    let text = std::str::from_utf8(&body[1..]).map_err(|e| e.to_string())?;
+    Ok(json_text_field(text).unwrap_or_else(|| text.to_owned()))
+}
+
+/// Open a Java TCP session, send handshake/login start and wait for Join Game.
+/// Servers that request encryption are reported clearly: implementing the
+/// full ECDH/AES-CFB8 switch is tracked separately and is not faked here.
+pub fn java_login(session: &NetworkSession) -> Result<JavaLogin, String> {
+    let target = resolve(session)?;
+    supported_java_protocol(session.protocol).map_err(|e| e.to_string())?;
+    let mut stream = TcpStream::connect_timeout(&target, Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream.write_all(&java_handshake(&session.host, session.port, session.protocol, 2))
+        .map_err(|e| e.to_string())?;
+    stream.write_all(&java_login_start(&session.username))
+        .map_err(|e| e.to_string())?;
+
+    let join_id = if session.protocol == JAVA_PROTOCOL_1_12_2 { 0x23 } else { 0x01 };
+    let mut login: Option<JavaLogin> = None;
+    for _ in 0..16 {
+        let body = read_java_packet(&mut stream)?;
+        match body.first().copied() {
+            Some(0x00) => {
+                return Err(format!("Java login disconnected: {}", parse_java_disconnect(&body)?));
+            }
+            Some(0x01) => {
+                return Err("Java encryption request is not implemented in this rebuild".to_owned());
+            }
+            Some(0x02) => login = Some(parse_java_login_success(&body)?),
+            Some(0x03) => continue, // Set Compression; length prefixes stay VarInt.
+            Some(id) if id == join_id && login.is_some() => return Ok(login.expect("login")),
+            _ => continue,
+        }
+    }
+    Err("Java login ended before Join Game".to_owned())
 }
 
 fn read_java_packet(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
@@ -710,6 +803,8 @@ pub fn supported_java_protocol(protocol: i32) -> Result<(), NetworkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::thread;
 
     #[test]
     fn address_parsing_selects_transport() {
@@ -818,6 +913,74 @@ mod tests {
         let modern = b"\x00{\"description\":{\"text\":\"\",\"extra\":[{\"text\":\"Mega\"},{\"text\":\"Craft\"}]}}";
         assert_eq!(parse_java_status(modern).expect("modern"), "MegaCraft");
         assert!(parse_java_status(b"\x01{}").is_err());
+    }
+
+    #[test]
+    fn java_login_packet_layout_uses_login_state() {
+        let handshake = java_handshake("example.com", 25565, JAVA_PROTOCOL_1_12_2, 2);
+        assert_eq!(handshake.last().copied(), Some(2));
+        let start = java_login_start("Steve");
+        assert_eq!(start[1], 0x00);
+        assert_eq!(&start[3..], b"Steve");
+    }
+
+    #[test]
+    fn java_login_success_and_disconnect_parse_chat_json() {
+        let mut success = vec![0x02];
+        success.extend_from_slice(br#"{"uuid":"1111-2222","name":"Tester"}"#);
+        assert_eq!(
+            parse_java_login_success(&success).expect("success"),
+            JavaLogin { username: "Tester".to_owned(), uuid: "1111-2222".to_owned() }
+        );
+        let mut disconnect = vec![0x00];
+        disconnect.extend_from_slice(br#"{"text":"Server is full"}"#);
+        assert_eq!(parse_java_disconnect(&disconnect).expect("disconnect"), "Server is full");
+        assert!(parse_java_login_success(&disconnect).is_err());
+    }
+
+    #[test]
+    fn java_login_reaches_join_game_without_encryption() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+            let handshake = read_java_packet(&mut stream).expect("handshake");
+            assert_eq!(handshake.first().copied(), Some(0x00));
+            assert_eq!(handshake.last().copied(), Some(2));
+            let login = read_java_packet(&mut stream).expect("login start");
+            assert_eq!(&login[2..], b"Steve");
+            let mut success = vec![0x02];
+            success.extend_from_slice(br#"{"uuid":"abc","name":"Steve"}"#);
+            stream.write_all(&java_packet(&success)).expect("success write");
+            stream.write_all(&java_packet(&[0x23])).expect("join write");
+        });
+        let mut session = parse_address(&format!("127.0.0.1:{port}")).expect("session");
+        session.java = true;
+        session.protocol = JAVA_PROTOCOL_1_12_2;
+        let login = java_login(&session).expect("login");
+        assert_eq!(login.username, "Steve");
+        assert_eq!(login.uuid, "abc");
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn java_encryption_request_fails_clearly() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+            let _ = read_java_packet(&mut stream).expect("handshake");
+            let _ = read_java_packet(&mut stream).expect("login start");
+            stream.write_all(&java_packet(&[0x01])).expect("encryption write");
+        });
+        let mut session = parse_address(&format!("127.0.0.1:{port}")).expect("session");
+        session.java = true;
+        session.protocol = JAVA_PROTOCOL_1_12_2;
+        let error = java_login(&session).expect_err("encryption must fail");
+        assert!(error.contains("encryption"), "{error}");
+        server.join().expect("server thread");
     }
 
     #[test]

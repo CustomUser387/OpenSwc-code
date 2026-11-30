@@ -439,6 +439,21 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                 set_number(L, "target_port", target.port as f64);
                 set_number(L, "java_protocol", target.protocol as f64);
             }
+            if let Some(info) = crate::network::session_info() {
+                let phase = match info.phase {
+                    crate::network::SessionPhase::Idle => "idle",
+                    crate::network::SessionPhase::Connecting => "connecting",
+                    crate::network::SessionPhase::Online => "online",
+                    crate::network::SessionPhase::Failed => "failed",
+                };
+                set_string(L, "session_phase", phase);
+                if !info.server_id.is_empty() {
+                    set_string(L, "session_server", &info.server_id);
+                }
+                if !info.error.is_empty() {
+                    set_string(L, "session_error", &info.error);
+                }
+            }
         }
         "worlds.register" => {
             let previous = crate::save::active_world();

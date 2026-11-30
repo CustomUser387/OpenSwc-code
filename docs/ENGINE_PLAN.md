@@ -59,9 +59,12 @@ block atlas, localized menus and the Lua status/HUD. Greedy meshing, shipped
 terrain shaders/lights and mob visuals are not wired yet.
 P3 extended in P6: `native/src/network.rs` implements RakNet magic/ping/pong,
 Open Connection Request/Reply 1/2, reliable frame sets, Java VarInt/handshake/status
-for protocols 4/47/340 and Bedrock batch framing. `g.worlds.enter` starts a
-non-blocking UDP/TCP probe; the renderer publishes the result as `network_status`
-to Lua. Full login/join and encrypted gameplay packets are still pending.
+for protocols 4/47/340 and Bedrock batch framing. `g.worlds.enter` now runs an
+unencrypted Java login/join worker (Login Start -> Login Success -> Join Game),
+with the player name taken from the `player_name` setting. The Multiplayer
+connect item restarts it, `runtime.info()` exposes `session_phase`, Lua
+`pm.NetworkStatus` records `network_status`, and the renderer shows host/port/phase.
+Encryption, Bedrock login and gameplay packets are still pending.
 P4 building: `native/src/audio.rs` parses `sounds.json`, registers Lua sound
 definitions, computes distance falloff/stereo pan and calls a hidden C bridge into
 raylib `raudio`; OGG/WAV files are read from the APK AssetManager. No live gameplay
@@ -82,9 +85,10 @@ Lua VM alive, emits `tick` each frame, draws Main/Worlds/Multiplayer/Settings/Wo
 menus with keyboard and JNI navigation, persists the chosen locale, and shows the
 latest chat/toast line. World changes and app shutdown emit
 `world_leave`/`world_enter`/`lifecycle_disable`; completed network probes emit
-`network_status`. Full Lua-defined widget/window drawing, mob AI/models, encrypted
-login/join and greedy mesh/shader wiring are still missing. The repaired Java
+`network_status`. Full Lua-defined widget/window drawing, mob AI/models,
+encrypted sessions and gameplay packets are still missing; greedy meshes and a
+clean-room subset of the shipped shader uniforms are wired. The repaired Java
 launcher compiles all 102 derived sources with the original JNI descriptors.
-Host suite: **55/55** tests pass; both ABIs keep exactly 10 dynamic exports;
+Host suite: **59/59** tests pass; both ABIs keep exactly 10 dynamic exports;
 full `tools/build_all.ps1` is green. See `docs/COVERAGE.md` and
 `docs/JAVA_RECOVERY.md`.

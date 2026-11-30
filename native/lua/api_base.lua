@@ -358,4 +358,15 @@ loadModule("content")(pm,g,extensions)
 loadModule("ui")(pm,g,extensions)
 loadModule("camera")(pm,g,extensions)
 loadModule("gameplay")(pm,g,extensions)
+local NetworkStatus={connected=false,host=nil,port=nil,server_id="",detail="",latency=0}
+g.events.on("network_status",function(e)
+    if type(e)~="table" then return end
+    NetworkStatus.connected=e.online==true
+    NetworkStatus.host=e.host
+    NetworkStatus.port=e.port
+    NetworkStatus.server_id=e.server_id or ""
+    NetworkStatus.detail=e.detail or ""
+    NetworkStatus.latency=e.latency or 0
+end)
+pm.NetworkStatus=NetworkStatus
 return pm
