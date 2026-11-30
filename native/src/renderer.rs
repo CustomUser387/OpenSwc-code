@@ -1396,6 +1396,40 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::OpenWindow { window_id, inventory_type, title, slot_count } => {
+                crate::events::emit("window_open", &[
+                    ("window_id", crate::events::Field::Number(window_id as f64)),
+                    ("inventory_type", crate::events::Field::from(inventory_type.as_str())),
+                    ("title", crate::events::Field::from(title.as_str())),
+                    ("slot_count", crate::events::Field::Number(slot_count as f64)),
+                ]);
+            }
+            PlayEvent::CloseWindow { window_id } => {
+                crate::events::emit("window_close", &[("window_id", crate::events::Field::Number(window_id as f64))]);
+            }
+            PlayEvent::SetSlot { window_id, slot, item } => {
+                let (item_id, count, damage) = item.unwrap_or((-1, 0, 0));
+                crate::events::emit("window_set_slot", &[
+                    ("window_id", crate::events::Field::Number(window_id as f64)),
+                    ("slot", crate::events::Field::Number(slot as f64)),
+                    ("item_id", crate::events::Field::Number(item_id as f64)),
+                    ("count", crate::events::Field::Number(count as f64)),
+                    ("damage", crate::events::Field::Number(damage as f64)),
+                ]);
+            }
+            PlayEvent::WindowItems { window_id, count } => {
+                crate::events::emit("window_items", &[
+                    ("window_id", crate::events::Field::Number(window_id as f64)),
+                    ("count", crate::events::Field::Number(count as f64)),
+                ]);
+            }
+            PlayEvent::ConfirmTransaction { window_id, action, accepted } => {
+                crate::events::emit("window_confirm", &[
+                    ("window_id", crate::events::Field::Number(window_id as f64)),
+                    ("action", crate::events::Field::Number(action as f64)),
+                    ("accepted", crate::events::Field::Bool(accepted)),
+                ]);
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",
@@ -1559,6 +1593,7 @@ pub fn run() -> c_int {
     }
     0
 }
+
 
 
 

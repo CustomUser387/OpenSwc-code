@@ -309,6 +309,29 @@ pub enum PlayEvent {
         warning_time: i32,
         warning_blocks: i32,
     },
+    OpenWindow {
+        window_id: u8,
+        inventory_type: String,
+        title: String,
+        slot_count: u8,
+    },
+    CloseWindow {
+        window_id: u8,
+    },
+    SetSlot {
+        window_id: i8,
+        slot: i16,
+        item: Option<(i16, u8, i16)>,
+    },
+    WindowItems {
+        window_id: u8,
+        count: usize,
+    },
+    ConfirmTransaction {
+        window_id: i8,
+        action: i16,
+        accepted: bool,
+    },
     Disconnect {
         reason: String,
     },
@@ -1199,6 +1222,26 @@ fn java_play_session(
             Some(0x38) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (action, x, z, old_radius, new_radius, speed, portal_teleport_boundary, warning_time, warning_blocks) = jp::parse_world_border(&body)?;
                 publish(generation, PlayEvent::WorldBorder { action, x, z, old_radius, new_radius, speed, portal_teleport_boundary, warning_time, warning_blocks });
+            }
+            Some(0x13) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (window_id, inventory_type, title, slot_count) = jp::parse_open_window(&body)?;
+                publish(generation, PlayEvent::OpenWindow { window_id, inventory_type, title, slot_count });
+            }
+            Some(0x12) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let window_id = jp::parse_close_window(&body)?;
+                publish(generation, PlayEvent::CloseWindow { window_id });
+            }
+            Some(0x16) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (window_id, slot, item) = jp::parse_set_slot(&body)?;
+                publish(generation, PlayEvent::SetSlot { window_id, slot, item });
+            }
+            Some(0x14) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (window_id, count) = jp::parse_window_items(&body)?;
+                publish(generation, PlayEvent::WindowItems { window_id, count });
+            }
+            Some(0x11) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (window_id, action, accepted) = jp::parse_confirm_transaction(&body)?;
+                publish(generation, PlayEvent::ConfirmTransaction { window_id, action, accepted });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
@@ -3580,6 +3623,8 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
+
+
 
 
 

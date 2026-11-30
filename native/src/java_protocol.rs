@@ -962,6 +962,57 @@ pub fn parse_world_border(body: &[u8]) -> Result<(i32, f64, f64, f64, f64, i64, 
     Ok((action, x, z, old_radius, new_radius, speed, portal, warn_time, warn_blocks))
 }
 
+/// Parse `Open Window` (0x13).
+pub fn parse_open_window(body: &[u8]) -> Result<(u8, String, String, u8), String> {
+    check_id(body, 0x13, "open window")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let window_id = cursor.u8()?;
+    let inventory_type = cursor.string()?;
+    let title = cursor.string()?;
+    let slot_count = cursor.u8()?;
+    // entityId for EntityHorse is ignored for bounded parity.
+    Ok((window_id, inventory_type, title, slot_count))
+}
+
+/// Parse `Close Window` (0x12).
+pub fn parse_close_window(body: &[u8]) -> Result<u8, String> {
+    check_id(body, 0x12, "close window")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    Ok(cursor.u8()?)
+}
+
+/// Parse `Set Slot` (0x16).
+pub fn parse_set_slot(body: &[u8]) -> Result<(i8, i16, Option<(i16, u8, i16)>), String> {
+    check_id(body, 0x16, "set slot")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let window_id = cursor.u8()? as i8;
+    let slot = cursor.i16()?;
+    let item = cursor.slot()?;
+    Ok((window_id, slot, item))
+}
+
+/// Parse `Window Items` (0x14). Returns (window_id, count) for bounded parity.
+pub fn parse_window_items(body: &[u8]) -> Result<(u8, usize), String> {
+    check_id(body, 0x14, "window items")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let window_id = cursor.u8()?;
+    let count = cursor.i16()? as usize;
+    for _ in 0..count {
+        let _ = cursor.slot()?;
+    }
+    Ok((window_id, count))
+}
+
+/// Parse `Confirm Transaction` (0x11).
+pub fn parse_confirm_transaction(body: &[u8]) -> Result<(i8, i16, bool), String> {
+    check_id(body, 0x11, "confirm transaction")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let window_id = cursor.u8()? as i8;
+    let action = cursor.i16()?;
+    let accepted = cursor.bool()?;
+    Ok((window_id, action, accepted))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1415,7 +1466,44 @@ mod tests {
         assert_eq!(action, 0);
         assert!((new_r - 100.0).abs() < 0.001);
     }
+
+    #[test]
+    fn window_packets_decode() {
+        let mut open = vec![0x13, 1u8];
+        open.extend_from_slice(&encode_varint("minecraft:chest".len() as i32));
+        open.extend_from_slice(b"minecraft:chest");
+        open.extend_from_slice(&encode_varint("Chest".len() as i32));
+        open.extend_from_slice(b"Chest");
+        open.push(27);
+        let (wid, inv, title, slots) = parse_open_window(&open).expect("open");
+        assert_eq!((wid, inv.as_str(), title.as_str(), slots), (1, "minecraft:chest", "Chest", 27));
+
+        let close = vec![0x12, 1u8];
+        assert_eq!(parse_close_window(&close).expect("close"), 1);
+
+        let mut set = vec![0x16, 1u8];
+        set.extend_from_slice(&0i16.to_be_bytes());
+        set.extend_from_slice(&1i16.to_be_bytes());
+        set.push(1);
+        set.extend_from_slice(&0i16.to_be_bytes());
+        set.push(0);
+        let (wid, slot, item) = parse_set_slot(&set).expect("set");
+        assert_eq!((wid, slot, item), (1, 0, Some((1, 1, 0))));
+
+        let mut items = vec![0x14, 1u8];
+        items.extend_from_slice(&1i16.to_be_bytes());
+        items.extend_from_slice(&(-1i16).to_be_bytes());
+        let (wid, count) = parse_window_items(&items).expect("items");
+        assert_eq!((wid, count), (1, 1));
+
+        let mut confirm = vec![0x11, 1u8];
+        confirm.extend_from_slice(&2i16.to_be_bytes());
+        confirm.push(1);
+        assert_eq!(parse_confirm_transaction(&confirm).expect("confirm"), (1, 2, true));
+    }
 }
+
+
 
 
 

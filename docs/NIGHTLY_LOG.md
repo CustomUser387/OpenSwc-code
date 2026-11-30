@@ -473,3 +473,9 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Title  x48, World Border  x38; added cursor arlong.
 - Network emits PlayEvent variants; renderer emits 	itle, world_border.
 - Host tests: 96/96 pass. build_all running in background from previous checkpoint attempt (will re-run if needed).
+
+## 2026-11-30 - Java 340 window packets (P6)
+
+- Added Java 340 decoders/tests: Open Window  x13, Close Window  x12, Set Slot  x16, Window Items  x14, Confirm Transaction  x11.
+- Network emits PlayEvent variants; renderer emits window_open/close/set_slot/items/confirm.
+- Host tests: 97/97 pass. build_all was restarted earlier but command path failed in this shell context; rerun needed via proper script path.
