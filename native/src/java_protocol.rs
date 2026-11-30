@@ -624,6 +624,24 @@ pub fn parse_set_experience(body: &[u8]) -> Result<(f32, i32, i32), String> {
     Ok((experience_bar, level, total_experience))
 }
 
+/// Parse `Entity Status` (0x1B).
+pub fn parse_entity_status(body: &[u8]) -> Result<(i32, i8), String> {
+    check_id(body, 0x1b, "entity status")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.i32()?;
+    let status = cursor.u8()? as i8;
+    Ok((entity_id, status))
+}
+
+/// Parse `Change Game State` (0x1E).
+pub fn parse_change_game_state(body: &[u8]) -> Result<(u8, f32), String> {
+    check_id(body, 0x1e, "change game state")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let reason = cursor.u8()?;
+    let value = cursor.f32()?;
+    Ok((reason, value))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];

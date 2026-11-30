@@ -1180,6 +1180,24 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::EntityStatus { entity_id, status } => {
+                crate::events::emit(
+                    "entity_status",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("status", crate::events::Field::Number(status as f64)),
+                    ],
+                );
+            }
+            PlayEvent::GameState { reason, value } => {
+                crate::events::emit(
+                    "game_state_change",
+                    &[
+                        ("reason", crate::events::Field::Number(reason as f64)),
+                        ("value", crate::events::Field::Number(value as f64)),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",

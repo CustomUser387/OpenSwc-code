@@ -199,6 +199,14 @@ pub enum PlayEvent {
         level: i32,
         total_experience: i32,
     },
+    EntityStatus {
+        entity_id: i32,
+        status: i8,
+    },
+    GameState {
+        reason: u8,
+        value: f32,
+    },
     Disconnect {
         reason: String,
     },
@@ -1009,6 +1017,14 @@ fn java_play_session(
                     generation,
                     PlayEvent::ExperienceUpdate { experience_bar, level, total_experience },
                 );
+            }
+            Some(0x1b) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, status) = jp::parse_entity_status(&body)?;
+                publish(generation, PlayEvent::EntityStatus { entity_id, status });
+            }
+            Some(0x1e) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (reason, value) = jp::parse_change_game_state(&body)?;
+                publish(generation, PlayEvent::GameState { reason, value });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
