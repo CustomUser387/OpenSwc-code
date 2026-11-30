@@ -22,3 +22,5 @@
 /recovered/java/resources/
 
 /recovered/native_analysis/*-disasm*.txt
+*.log
+
