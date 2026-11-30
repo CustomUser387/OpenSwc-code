@@ -11,10 +11,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::java_protocol as jp;
+use crate::save::WorldChunk;
+use megacraft_worldgen::blocks::block_of;
 
 /// Fixed RakNet offline-message magic, shared by every Bedrock version.
 pub const RAKNET_MAGIC: [u8; 16] = [
@@ -105,7 +109,7 @@ pub struct SessionInfo {
 
 /// One thread-safe notification from the live network worker. `renderer::pump_network`
 /// drains these on the Lua-owning thread and maps each one to a recovered event.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PlayEvent {
     Status(SessionInfo),
     Chat {
@@ -122,6 +126,52 @@ pub enum PlayEvent {
     PlayerLeave {
         name: String,
     },
+    /// A complete protocol-340 chunk column was stored; the renderer remeshes
+    /// just this column when it drains the event.
+    Chunk {
+        x: i32,
+        z: i32,
+    },
+    ChunkUnload {
+        x: i32,
+        z: i32,
+    },
+    BlockChange {
+        x: i32,
+        y: i32,
+        z: i32,
+        state: u16,
+    },
+    EntitySpawn {
+        id: i64,
+        kind: String,
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    EntityMove {
+        id: i64,
+        x: f64,
+        y: f64,
+        z: f64,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+    },
+    EntityRemove {
+        id: i64,
+    },
+    PlayerPosition {
+        x: f64,
+        y: f64,
+        z: f64,
+        yaw: f32,
+        pitch: f32,
+        teleport_id: i32,
+    },
+    TimeUpdate {
+        world_age: i64,
+        time_of_day: i64,
+    },
     Disconnect {
         reason: String,
     },
@@ -136,6 +186,27 @@ impl PlayEvent {
 #[derive(Debug, Clone)]
 enum OutboundMessage {
     Chat(String),
+    KeepAlive(i64),
+    TeleportConfirm(i32),
+    PlayerPosition {
+        x: f64,
+        eye_y: f64,
+        z: f64,
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteEntity {
+    pub id: i64,
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 #[derive(Default)]
@@ -156,6 +227,12 @@ static PLAYERS: Mutex<PlayerState> = Mutex::new(PlayerState {
     entity_id: None,
     players: BTreeMap::new(),
 });
+/// Server-authored chunk columns keyed by `(chunk x, chunk z)`. Arc keeps event
+/// delivery cheap: the worker stores once, the renderer borrows for meshing.
+static REMOTE_CHUNKS: Mutex<BTreeMap<(i32, i32), Arc<WorldChunk>>> = Mutex::new(BTreeMap::new());
+static REMOTE_ENTITIES: Mutex<BTreeMap<i64, RemoteEntity>> = Mutex::new(BTreeMap::new());
+static REMOTE_POSITION: Mutex<Option<(f64, f64, f64, f32, f32)>> = Mutex::new(None);
+static DIMENSION: AtomicI32 = AtomicI32::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 pub static NETWORK_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -184,6 +261,7 @@ pub fn start_session(session: &NetworkSession) {
     if let Ok(mut players) = PLAYERS.lock() {
         *players = PlayerState::default();
     }
+    clear_remote_world();
     publish(generation, PlayEvent::status(&info));
 
     let worker = session.clone();
@@ -222,6 +300,7 @@ pub fn clear_session() {
     if let Ok(mut players) = PLAYERS.lock() {
         *players = PlayerState::default();
     }
+    clear_remote_world();
 }
 
 pub fn session_info() -> Option<SessionInfo> {
@@ -301,6 +380,238 @@ fn remove_player(generation: u64, name: &str) {
     if removed.is_some() {
         publish(generation, PlayEvent::PlayerLeave { name: name.to_owned() });
     }
+}
+
+/// Discard all server-authored world state when a session ends. Generated
+/// terrain remains available as the fallback for chunks we never received.
+pub fn clear_remote_world() {
+    if let Ok(mut chunks) = REMOTE_CHUNKS.lock() {
+        chunks.clear();
+    }
+    if let Ok(mut entities) = REMOTE_ENTITIES.lock() {
+        entities.clear();
+    }
+    if let Ok(mut position) = REMOTE_POSITION.lock() {
+        *position = None;
+    }
+    DIMENSION.store(0, Ordering::SeqCst);
+}
+
+pub fn remote_chunk(x: i32, z: i32) -> Option<Arc<WorldChunk>> {
+    REMOTE_CHUNKS.lock().ok()?.get(&(x, z)).cloned()
+}
+
+pub fn remote_entities() -> Vec<RemoteEntity> {
+    REMOTE_ENTITIES
+        .lock()
+        .map(|entities| entities.values().cloned().collect())
+        .unwrap_or_default()
+}
+
+pub fn local_position() -> Option<(f64, f64, f64, f32, f32)> {
+    REMOTE_POSITION.lock().ok()?.clone()
+}
+
+/// Block state at world-space coordinates from a server-authored column.
+/// Returns `None` when that column has not arrived yet.
+pub fn remote_block_parts(x: i32, y: i32, z: i32) -> Option<(u16, u16)> {
+    let chunk = remote_chunk(x.div_euclid(16), z.div_euclid(16))?;
+    Some(chunk.block_parts(x.rem_euclid(16), y, z.rem_euclid(16)))
+}
+
+/// Sky/block light at world-space coordinates from a server-authored column.
+pub fn remote_light(x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
+    let chunk = remote_chunk(x.div_euclid(16), z.div_euclid(16))?;
+    Some(chunk.light_at(x.rem_euclid(16), y, z.rem_euclid(16)))
+}
+
+pub fn remote_chunk_count() -> usize {
+    REMOTE_CHUNKS.lock().map(|chunks| chunks.len()).unwrap_or(0)
+}
+
+/// Top solid block of a server chunk at world-space x/z, for online collision.
+/// Returns `None` where the server has not sent that column yet.
+pub fn remote_surface_height(world_x: f64, world_z: f64) -> Option<f32> {
+    let chunk_x = world_x.floor() as i32;
+    let chunk_z = world_z.floor() as i32;
+    let key = (chunk_x.div_euclid(16), chunk_z.div_euclid(16));
+    let chunks = REMOTE_CHUNKS.lock().ok()?;
+    let chunk = chunks.get(&key)?;
+    let local_x = chunk_x.rem_euclid(16);
+    let local_z = chunk_z.rem_euclid(16);
+    for y in (0..256i32).rev() {
+        if block_of(chunk.get_block(local_x, y, local_z)) != 0 {
+            return Some((y + 1) as f32);
+        }
+    }
+    Some(0.0)
+}
+
+/// Queue a player movement update for the Java worker. Returns `false` when
+/// the session is local or has ended.
+pub fn send_player_position(
+    x: f64,
+    eye_y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+) -> bool {
+    let sender = OUTBOUND.lock().ok().and_then(|guard| guard.clone());
+    let Some(sender) = sender else { return false };
+    sender
+        .send(OutboundMessage::PlayerPosition { x, eye_y, z, yaw, pitch, on_ground })
+        .is_ok()
+}
+
+fn store_remote_chunk(generation: u64, chunk: WorldChunk, block_entities: usize) {
+    let x = chunk.x;
+    let z = chunk.z;
+    if let Ok(mut chunks) = REMOTE_CHUNKS.lock() {
+        chunks.insert((x, z), Arc::new(chunk));
+    }
+    // Block entity NBT is validated by the codec but not interpreted yet.
+    let _ = block_entities;
+    publish(generation, PlayEvent::Chunk { x, z });
+}
+
+fn apply_block_change(generation: u64, change: jp::BlockChange) {
+    let chunk_x = change.x.div_euclid(16);
+    let chunk_z = change.z.div_euclid(16);
+    let local_x = change.x.rem_euclid(16);
+    let local_z = change.z.rem_euclid(16);
+    let mut rebuilt = false;
+    if let Ok(mut chunks) = REMOTE_CHUNKS.lock() {
+        if let Some(chunk) = chunks.get_mut(&(chunk_x, chunk_z)) {
+            let owned = Arc::make_mut(chunk);
+            owned.set_block(local_x, change.y, local_z, change.state);
+            let column = (local_z * 16 + local_x) as usize;
+            owned.height_map[column] = (change.y + 1).max(0);
+            rebuilt = true;
+        }
+    }
+    if rebuilt {
+        publish(generation, PlayEvent::Chunk { x: chunk_x, z: chunk_z });
+    }
+    publish(
+        generation,
+        PlayEvent::BlockChange { x: change.x, y: change.y, z: change.z, state: change.state },
+    );
+}
+
+fn apply_multi_block_change(generation: u64, change: jp::MultiBlockChange) {
+    let mut dirty = false;
+    if let Ok(mut chunks) = REMOTE_CHUNKS.lock() {
+        for item in change.changes {
+            if let Some(chunk) = chunks.get_mut(&(change.chunk_x, change.chunk_z)) {
+                let owned = Arc::make_mut(chunk);
+                owned.set_block(item.x.rem_euclid(16), item.y, item.z.rem_euclid(16), item.state);
+                dirty = true;
+            }
+        }
+    }
+    if dirty {
+        publish(generation, PlayEvent::Chunk { x: change.chunk_x, z: change.chunk_z });
+    }
+}
+
+fn unload_remote_chunk(generation: u64, x: i32, z: i32) {
+    if REMOTE_CHUNKS.lock().ok().and_then(|mut chunks| chunks.remove(&(x, z))).is_some() {
+        publish(generation, PlayEvent::ChunkUnload { x, z });
+    }
+}
+
+fn spawn_remote_entity(generation: u64, spawned: jp::SpawnEntity) {
+    let entity = RemoteEntity {
+        id: spawned.id,
+        kind: spawned.kind,
+        x: spawned.x,
+        y: spawned.y,
+        z: spawned.z,
+        yaw: spawned.yaw,
+        pitch: spawned.pitch,
+    };
+    if let Ok(mut entities) = REMOTE_ENTITIES.lock() {
+        entities.insert(entity.id, entity.clone());
+    }
+    publish(
+        generation,
+        PlayEvent::EntitySpawn { id: entity.id, kind: entity.kind, x: entity.x, y: entity.y, z: entity.z },
+    );
+}
+
+fn move_remote_entity(generation: u64, movement: jp::EntityMove) {
+    let updated = if let Ok(mut entities) = REMOTE_ENTITIES.lock() {
+        entities.get_mut(&movement.id).map(|entity| {
+            entity.x += movement.dx;
+            entity.y += movement.dy;
+            entity.z += movement.dz;
+            if let Some(yaw) = movement.yaw { entity.yaw = yaw; }
+            if let Some(pitch) = movement.pitch { entity.pitch = pitch; }
+            (entity.x, entity.y, entity.z)
+        })
+    } else {
+        None
+    };
+    if let Some((x, y, z)) = updated {
+        publish(
+            generation,
+            PlayEvent::EntityMove { id: movement.id, x, y, z, yaw: movement.yaw, pitch: movement.pitch },
+        );
+    }
+}
+
+fn teleport_remote_entity(generation: u64, movement: jp::EntityTeleport) {
+    let mut known = false;
+    if let Ok(mut entities) = REMOTE_ENTITIES.lock() {
+        if let Some(entity) = entities.get_mut(&movement.id) {
+            entity.x = movement.x;
+            entity.y = movement.y;
+            entity.z = movement.z;
+            entity.yaw = movement.yaw;
+            entity.pitch = movement.pitch;
+            known = true;
+        }
+    }
+    if known {
+        publish(
+            generation,
+            PlayEvent::EntityMove {
+                id: movement.id,
+                x: movement.x,
+                y: movement.y,
+                z: movement.z,
+                yaw: Some(movement.yaw),
+                pitch: Some(movement.pitch),
+            },
+        );
+    }
+}
+
+fn destroy_remote_entities(generation: u64, ids: Vec<i64>) {
+    for id in ids {
+        let removed = REMOTE_ENTITIES.lock().ok().and_then(|mut entities| entities.remove(&id)).is_some();
+        if removed {
+            publish(generation, PlayEvent::EntityRemove { id });
+        }
+    }
+}
+
+fn set_local_position(generation: u64, position: jp::PlayerPosition) {
+    if let Ok(mut current) = REMOTE_POSITION.lock() {
+        *current = Some((position.x, position.y, position.z, position.yaw, position.pitch));
+    }
+    publish(
+        generation,
+        PlayEvent::PlayerPosition {
+            x: position.x,
+            y: position.y,
+            z: position.z,
+            yaw: position.yaw,
+            pitch: position.pitch,
+            teleport_id: position.teleport_id,
+        },
+    );
 }
 
 fn resolve(session: &NetworkSession) -> Result<SocketAddr, String> {
@@ -510,6 +821,7 @@ fn java_play_session(
         error: String::new(),
     };
     publish(generation, PlayEvent::status(&online));
+    DIMENSION.store(join.dimension, Ordering::SeqCst);
     set_entity_id(generation, join.entity_id as i64);
 
     loop {
@@ -520,6 +832,18 @@ fn java_play_session(
             match receiver.try_recv() {
                 Ok(OutboundMessage::Chat(text)) => {
                     stream.write_all(&java_chat_packet(&text)).map_err(|e| e.to_string())?;
+                }
+                Ok(OutboundMessage::KeepAlive(id)) => {
+                    stream.write_all(&java_packet(&jp::keep_alive_reply(id))).map_err(|e| e.to_string())?;
+                }
+                Ok(OutboundMessage::TeleportConfirm(id)) => {
+                    stream
+                        .write_all(&java_packet(&jp::teleport_confirm(id)))
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(OutboundMessage::PlayerPosition { x, eye_y, z, yaw, pitch, on_ground }) => {
+                    let packet = jp::player_position_packet(x, eye_y, z, yaw, pitch, on_ground);
+                    stream.write_all(&java_packet(&packet)).map_err(|e| e.to_string())?;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
@@ -538,14 +862,70 @@ fn java_play_session(
             Some(0x1a) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 return Err(format!("Java server disconnected: {}", parse_java_disconnect(&body)?));
             }
-            Some(0x30) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
-                let delta = parse_java_player_list(&body, session.protocol)?;
+            Some(0x2e) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let delta = jp::parse_player_list(&body, session.protocol)?;
                 for name in delta.joined {
                     add_player(generation, &name, 0);
                 }
                 for name in delta.left {
                     remove_player(generation, &name);
                 }
+            }
+            Some(0x20) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let decoded = jp::parse_chunk_data(&body, DIMENSION.load(Ordering::SeqCst))?;
+                store_remote_chunk(generation, decoded.chunk, decoded.block_entities);
+            }
+            Some(0x1d) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (x, z) = jp::parse_unload_chunk(&body)?;
+                unload_remote_chunk(generation, x, z);
+            }
+            Some(0x0b) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                apply_block_change(generation, jp::parse_block_change(&body)?);
+            }
+            Some(0x10) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                apply_multi_block_change(generation, jp::parse_multi_block_change(&body)?);
+            }
+            Some(0x1f) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let id = jp::parse_keep_alive(&body)?;
+                if let Ok(outbound) = OUTBOUND.lock() {
+                    if let Some(sender) = outbound.as_ref() {
+                        let _ = sender.send(OutboundMessage::KeepAlive(id));
+                    }
+                }
+            }
+            Some(0x2f) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let position = jp::parse_player_position(&body, local_position())?;
+                if let Ok(outbound) = OUTBOUND.lock() {
+                    if let Some(sender) = outbound.as_ref() {
+                        let _ = sender.send(OutboundMessage::TeleportConfirm(position.teleport_id));
+                    }
+                }
+                set_local_position(generation, position);
+            }
+            Some(0x47) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (world_age, time_of_day) = jp::parse_time_update(&body)?;
+                publish(generation, PlayEvent::TimeUpdate { world_age, time_of_day });
+            }
+            Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
+            }
+            Some(0x05) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                spawn_remote_entity(generation, jp::parse_spawn_player(&body)?);
+            }
+            Some(0x26) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                move_remote_entity(generation, jp::parse_entity_relative_move(&body)?);
+            }
+            Some(0x27) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                move_remote_entity(generation, jp::parse_entity_look_relative_move(&body)?);
+            }
+            Some(0x28) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                move_remote_entity(generation, jp::parse_entity_look(&body)?);
+            }
+            Some(0x4c) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                teleport_remote_entity(generation, jp::parse_entity_teleport(&body)?);
+            }
+            Some(0x32) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                destroy_remote_entities(generation, jp::parse_destroy_entities(&body)?);
             }
             _ => {}
         }
@@ -560,7 +940,7 @@ fn bedrock_play_session(
     receiver: Receiver<OutboundMessage>,
 ) -> Result<(), String> {
     let started = Instant::now();
-    let mut connection = bedrock_connect(session)?;
+    let connection = bedrock_connect(session)?;
     connection.socket.set_read_timeout(Some(Duration::from_millis(100))).ok();
     let online = SessionInfo {
         host: session.host.clone(),
@@ -589,6 +969,11 @@ fn bedrock_play_session(
                         .map_err(|e| e.to_string())?;
                     sequence += 1;
                 }
+                // Java-only control messages are ignored by the offline
+                // Bedrock transport rather than being faked as game packets.
+                Ok(OutboundMessage::KeepAlive(_))
+                | Ok(OutboundMessage::TeleportConfirm(_))
+                | Ok(OutboundMessage::PlayerPosition { .. }) => {}
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
             }
@@ -702,10 +1087,6 @@ impl<'a> Cursor<'a> {
         Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4 bytes")))
     }
 
-    fn i64(&mut self) -> Result<i64, String> {
-        Ok(i64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes")))
-    }
-
     fn varint(&mut self) -> Result<i32, String> {
         let start = self.offset;
         while self.offset < self.data.len() && self.data[self.offset] & 0x80 != 0 {
@@ -792,34 +1173,14 @@ pub fn parse_java_join_game(body: &[u8], protocol: i32) -> Result<JavaJoin, Stri
     Ok(JavaJoin { entity_id, gamemode, dimension, level_type })
 }
 
-/// Add/remove actions decoded from Java `Player List Item` (0x30 on 1.12.2).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PlayerListDelta {
-    pub joined: Vec<String>,
-    pub left: Vec<String>,
-}
+/// Add/remove actions decoded from Java `Player List Item` (0x2E on 1.12.2).
+/// Kept as a thin alias so older callers and tests do not depend on internal
+/// protocol-module paths.
+pub type PlayerListDelta = jp::PlayerListDelta;
 
-/// Parse the add/remove actions of Java `Player List Item` (0x30 on 1.12.2).
-/// Only the UUID/display name is needed for `Server:getOnlinePlayers()`; the
-/// remaining skin/gamemode/ping fields are intentionally skipped.
+/// Parse the add/remove actions of Java `Player List Item` (0x2E on 1.12.2).
 pub fn parse_java_player_list(body: &[u8], protocol: i32) -> Result<PlayerListDelta, String> {
-    let expected = if protocol == JAVA_PROTOCOL_1_12_2 { 0x30 } else { 0x38 };
-    if body.first() != Some(&expected) {
-        return Err("unexpected player list packet".to_owned());
-    }
-    let mut cursor = Cursor::new(&body[1..]);
-    let action = cursor.varint()?;
-    let count = cursor.varint()?.max(0) as usize;
-    let mut delta = PlayerListDelta::default();
-    for _ in 0..count {
-        let uuid = cursor.string()?;
-        if action == 0 {
-            delta.joined.push(cursor.string()?);
-        } else {
-            delta.left.push(uuid);
-        }
-    }
-    Ok(delta)
+    jp::parse_player_list(body, protocol)
 }
 
 /// Bedrock Start Game (0x03). The local entity id is the first VarInt; the
@@ -1919,9 +2280,15 @@ mod tests {
         chat.push(0);
         assert_eq!(parse_java_chat(&chat, JAVA_PROTOCOL_1_12_2).expect("chat"), "<Bob> hi");
 
-        let mut list = vec![0x30, 0, 1];
-        list.extend_from_slice(&encode_java_string("uuid-bob"));
+        let mut list = vec![0x2e];
+        list.extend_from_slice(&encode_varint(0)); // add player
+        list.extend_from_slice(&encode_varint(1));
+        list.extend_from_slice(&[3u8; 16]); // UUID
         list.extend_from_slice(&encode_java_string("Bob"));
+        list.extend_from_slice(&encode_varint(0)); // properties
+        list.extend_from_slice(&encode_varint(0)); // gamemode
+        list.extend_from_slice(&encode_varint(20)); // ping
+        list.push(0); // no display name
         assert_eq!(
             parse_java_player_list(&list, JAVA_PROTOCOL_1_12_2).expect("list"),
             PlayerListDelta { joined: vec!["Bob".to_owned()], left: Vec::new() }
@@ -1986,5 +2353,104 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::Status(info) if info.phase == SessionPhase::Online)));
         assert!(events.iter().any(|event| matches!(event, PlayEvent::LocalPlayer { entity_id: 42 })));
         assert!(events.iter().any(|event| matches!(event, PlayEvent::Chat { message, .. } if message == "<Bob> hi")));
+    }
+
+    #[test]
+    fn live_java_session_syncs_chunks_entities_and_movement() {
+        let _guard = NETWORK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
+            let _ = read_java_packet(&mut stream).expect("handshake");
+            let _ = read_java_packet(&mut stream).expect("login start");
+            let mut success = vec![0x02];
+            success.extend_from_slice(br#"{"uuid":"abc","name":"Steve"}"#);
+            stream.write_all(&java_packet(&success)).expect("success");
+            let join = [
+                0x23, 0, 0, 0, 42, 1, 0, 0, 0, 0, 2, 20, 4, b'f', b'l', b'a', b't',
+            ];
+            stream.write_all(&java_packet(&join)).expect("join");
+            stream
+                .write_all(&java_packet(&crate::java_protocol::test_chunk_packet(4, &[0, 0x11, 0x20], 0)))
+                .expect("chunk");
+
+            let mut keep_alive = vec![0x1f];
+            keep_alive.extend_from_slice(&77i64.to_be_bytes());
+            stream.write_all(&java_packet(&keep_alive)).expect("keep alive");
+
+            let mut position = vec![0x2f];
+            position.extend_from_slice(&10.0f64.to_be_bytes());
+            position.extend_from_slice(&64.0f64.to_be_bytes());
+            position.extend_from_slice(&(-2.0f64).to_be_bytes());
+            position.extend_from_slice(&180.0f32.to_be_bytes());
+            position.extend_from_slice(&0.0f32.to_be_bytes());
+            position.push(0); // absolute
+            position.extend_from_slice(&encode_varint(3));
+            stream.write_all(&java_packet(&position)).expect("position");
+
+            let mut spawn = vec![0x05];
+            spawn.extend_from_slice(&encode_varint(99));
+            spawn.extend_from_slice(&[1u8; 16]);
+            spawn.extend_from_slice(&12.0f64.to_be_bytes());
+            spawn.extend_from_slice(&65.0f64.to_be_bytes());
+            spawn.extend_from_slice(&8.0f64.to_be_bytes());
+            spawn.push(128);
+            spawn.push(128);
+            stream.write_all(&java_packet(&spawn)).expect("spawn player");
+
+            let mut time = vec![0x47];
+            time.extend_from_slice(&1000i64.to_be_bytes());
+            time.extend_from_slice(&6000i64.to_be_bytes());
+            stream.write_all(&java_packet(&time)).expect("time");
+
+            // Outbound movement can be queued before the worker sees the
+            // inbound keep-alive and teleport, so identify packets by ID.
+            let mut replies = Vec::new();
+            for _ in 0..3 {
+                replies.push(read_java_packet(&mut stream).expect("client reply"));
+            }
+            let reply = replies.iter().find(|packet| packet.first() == Some(&0x0b)).expect("keep alive reply");
+            assert_eq!(&reply[1..], &77i64.to_be_bytes());
+            let confirm = replies.iter().find(|packet| packet.first() == Some(&0x00)).expect("teleport confirm");
+            assert_eq!(&confirm[1..], &encode_varint(3));
+            assert!(replies.iter().any(|packet| packet.first() == Some(&0x0e)), "movement");
+            thread::sleep(Duration::from_millis(100));
+        });
+
+        let mut session = parse_address(&format!("127.0.0.1:{port}")).expect("session");
+        session.java = true;
+        session.protocol = JAVA_PROTOCOL_1_12_2;
+        start_session(&session);
+        let mut events = Vec::new();
+        for _ in 0..120 {
+            events.extend(drain_events());
+            if events.iter().any(|event| matches!(event, PlayEvent::Chunk { .. })) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(send_player_position(10.0, 65.62, -2.0, 0.0, 0.0, true));
+        for _ in 0..120 {
+            events.extend(drain_events());
+            if events.iter().any(|event| matches!(event, PlayEvent::TimeUpdate { .. })) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        events.extend(drain_events());
+        assert!(remote_chunk(3, -4).is_some(), "server chunk should be stored");
+        assert_eq!(remote_chunk(3, -4).expect("chunk").get_block(0, 0, 0), 0x11);
+        assert_eq!(local_position().map(|p| (p.0, p.1, p.2)), Some((10.0, 64.0, -2.0)));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::Chunk { x: 3, z: -4 })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerPosition { teleport_id: 3, .. })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::EntitySpawn { id: 99, .. })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::TimeUpdate { time_of_day: 6000, .. })));
+        // Let the worker flush queued replies before invalidating its
+        // generation; otherwise it can exit before writing them.
+        server.join().expect("server thread");
+        clear_session();
+        assert!(remote_chunk(3, -4).is_none());
     }
 }

@@ -245,7 +245,13 @@ unsafe fn local_player_name() -> String {
         .unwrap_or_else(|| "Steve".to_owned())
 }
 
-unsafe fn push_player(L: *mut LuaState, id: &str, name: &str, entity_id: Option<i64>) {
+unsafe fn push_player(
+    L: *mut LuaState,
+    id: &str,
+    name: &str,
+    entity_id: Option<i64>,
+    position: Option<[f32; 3]>,
+) {
     lua_createtable(L, 0, 8);
     let table = lua_gettop(L);
     set_string(L, "id", id);
@@ -257,8 +263,18 @@ unsafe fn push_player(L: *mut LuaState, id: &str, name: &str, entity_id: Option<
     set_number(L, "max_health", 20.0);
     set_number(L, "food", 20.0);
     set_bool(L, "creative", false);
-    push_vec3(L, [0.0, 0.0, 0.0]);
+    push_vec3(L, position.unwrap_or([0.0, 0.0, 0.0]));
     lua_setfield(L, table, cstr("position").as_ptr());
+}
+
+unsafe fn player_position(entity_id: Option<i64>) -> Option<[f32; 3]> {
+    if entity_id.is_none() {
+        return crate::network::local_position().map(|(x, y, z, _, _)| [x as f32, y as f32, z as f32]);
+    }
+    crate::network::remote_entities()
+        .into_iter()
+        .find(|entity| Some(entity.id) == entity_id)
+        .map(|entity| [entity.x as f32, entity.y as f32, entity.z as f32])
 }
 
 unsafe fn make_settings_handle(L: *mut LuaState, id: &str, name: &str, value: &crate::json::Json) {
@@ -547,6 +563,21 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                     set_string(L, "session_error", &info.error);
                 }
             }
+            let online = crate::network::session_info()
+                .map(|info| info.phase == crate::network::SessionPhase::Online)
+                .unwrap_or(false);
+            if online {
+                set_number(L, "remote_chunks", crate::network::remote_chunk_count() as f64);
+                set_number(L, "remote_entities", crate::network::remote_entities().len() as f64);
+                if let Some((x, y, z, yaw, pitch)) = crate::network::local_position() {
+                    set_number(L, "player_x", x);
+                    set_number(L, "player_y", y);
+                    set_number(L, "player_z", z);
+                    set_number(L, "player_yaw", yaw as f64);
+                    set_number(L, "player_pitch", pitch as f64);
+                }
+            }
+            set_number(L, "world_time", crate::save::world_time() as f64);
         }
         "worlds.register" => {
             let previous = crate::save::active_world();
@@ -759,7 +790,10 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
         }
         "world.getBlock" => {
             if let Some((x, y, z)) = lua_block_position(L, 1) {
-                let (id, data) = lock_world().block_parts(x, y, z);
+                // In a live session the server column is authoritative; saved
+                // terrain is the fallback for columns we have not received.
+                let (id, data) = crate::network::remote_block_parts(x, y, z)
+                    .unwrap_or_else(|| lock_world().block_parts(x, y, z));
                 lua_createtable(L, 0, 0);
                 set_number(L, "id", id as f64);
                 set_number(L, "data", data as f64);
@@ -794,9 +828,13 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
         "world.getLight" | "world.canSeeSky" => {
             let value = lua_block_position(L, 1)
                 .map(|(x, y, z)| {
-                    let world = lock_world();
-                    let index = crate::save::block_index(x, y, z);
-                    world.sky_light.get(index).copied().unwrap_or(0)
+                    crate::network::remote_light(x, y, z)
+                        .map(|(sky, _block)| sky)
+                        .unwrap_or_else(|| {
+                            let world = lock_world();
+                            let index = crate::save::block_index(x, y, z);
+                            world.sky_light.get(index).copied().unwrap_or(0)
+                        })
                 })
                 .unwrap_or(0);
             if full_name == "world.canSeeSky" {
@@ -808,6 +846,9 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
         "world.getBiomeId" => {
             let id = lua_block_position(L, 1)
                 .map(|(x, _, z)| {
+                    if let Some(chunk) = crate::network::remote_chunk(x.div_euclid(16), z.div_euclid(16)) {
+                        return chunk.biomes[(z.rem_euclid(16) as usize) * 16 + x.rem_euclid(16) as usize];
+                    }
                     let world = lock_world();
                     world.biomes[((z & 15) * 16 + (x & 15)) as usize]
                 })
@@ -1015,10 +1056,16 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
             lua_createtable(L, 0, 0);
             let table = lua_gettop(L);
             let local_name = local_player_name();
-            push_player(L, "local", &local_name, crate::network::entity_id());
+            push_player(L, "local", &local_name, crate::network::entity_id(), player_position(None));
             lua_rawseti(L, table, 1);
             for (index, (name, entity_id)) in crate::network::online_players().into_iter().enumerate() {
-                push_player(L, &format!("remote:{name}"), &name, Some(entity_id));
+                push_player(
+                    L,
+                    &format!("remote:{name}"),
+                    &name,
+                    Some(entity_id),
+                    player_position(Some(entity_id)),
+                );
                 lua_rawseti(L, table, index as i64 + 2);
             }
         }
@@ -1026,17 +1073,29 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
             let id = value_string(L, 1).unwrap_or_default();
             let local_name = local_player_name();
             if id.is_empty() || id == "local" {
-                push_player(L, "local", &local_name, crate::network::entity_id());
+                push_player(L, "local", &local_name, crate::network::entity_id(), player_position(None));
             } else if let Some(name) = id.strip_prefix("remote:") {
                 match crate::network::online_players().into_iter().find(|(player, _)| player == name) {
-                    Some((name, entity_id)) => push_player(L, &id, &name, Some(entity_id)),
+                    Some((name, entity_id)) => push_player(
+                        L,
+                        &id,
+                        &name,
+                        Some(entity_id),
+                        player_position(Some(entity_id)),
+                    ),
                     None => lua_pushnil(L),
                 }
             } else if let Some((name, entity_id)) = crate::network::online_players()
                 .into_iter()
                 .find(|(player, _)| player.eq_ignore_ascii_case(&id))
             {
-                push_player(L, &format!("remote:{name}"), &name, Some(entity_id));
+                push_player(
+                    L,
+                    &format!("remote:{name}"),
+                    &name,
+                    Some(entity_id),
+                    player_position(Some(entity_id)),
+                );
             } else {
                 lua_pushnil(L);
             }

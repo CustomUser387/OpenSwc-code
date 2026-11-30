@@ -581,28 +581,61 @@ impl TerrainView {
         view
     }
 
+    unsafe fn unload_render(chunk: ChunkRender) {
+        let mut m = chunk.mesh;
+        // UploadMesh copied the CPU buffers into GPU memory; clear those
+        // pointers so UnloadMesh cannot free them a second time.
+        m.vertices = std::ptr::null_mut();
+        m.texcoords = std::ptr::null_mut();
+        m.texcoords2 = std::ptr::null_mut();
+        m.normals = std::ptr::null_mut();
+        m.colors = std::ptr::null_mut();
+        m.indices = std::ptr::null_mut();
+        m.tangents = std::ptr::null_mut();
+        m.anim_vertices = std::ptr::null_mut();
+        m.anim_normals = std::ptr::null_mut();
+        m.bone_ids = std::ptr::null_mut();
+        m.bone_weights = std::ptr::null_mut();
+        m.bone_matrices = std::ptr::null_mut();
+        UnloadMesh(m);
+        drop(ManuallyDrop::into_inner(chunk.vertices));
+        drop(ManuallyDrop::into_inner(chunk.texcoords));
+        drop(ManuallyDrop::into_inner(chunk.texcoords2));
+        drop(ManuallyDrop::into_inner(chunk.normals));
+        drop(ManuallyDrop::into_inner(chunk.colors));
+        drop(ManuallyDrop::into_inner(chunk.indices));
+    }
+
     unsafe fn unload_chunks(&mut self) {
         for (_cx, _cz, chunk) in self.chunks.drain(..) {
-            let mut m = chunk.mesh;
-            m.vertices = std::ptr::null_mut();
-            m.texcoords = std::ptr::null_mut();
-            m.texcoords2 = std::ptr::null_mut();
-            m.normals = std::ptr::null_mut();
-            m.colors = std::ptr::null_mut();
-            m.indices = std::ptr::null_mut();
-            m.tangents = std::ptr::null_mut();
-            m.anim_vertices = std::ptr::null_mut();
-            m.anim_normals = std::ptr::null_mut();
-            m.bone_ids = std::ptr::null_mut();
-            m.bone_weights = std::ptr::null_mut();
-            m.bone_matrices = std::ptr::null_mut();
-            UnloadMesh(m);
-            drop(ManuallyDrop::into_inner(chunk.vertices));
-            drop(ManuallyDrop::into_inner(chunk.texcoords));
-            drop(ManuallyDrop::into_inner(chunk.texcoords2));
-            drop(ManuallyDrop::into_inner(chunk.normals));
-            drop(ManuallyDrop::into_inner(chunk.colors));
-            drop(ManuallyDrop::into_inner(chunk.indices));
+            Self::unload_render(chunk);
+        }
+    }
+
+    /// Server chunks win over generated fallback terrain. The second path is
+    /// still needed for local play and for columns the network has not sent.
+    fn chunk_mesh_data(&self, chunk_x: i32, chunk_z: i32) -> ChunkMeshData {
+        if let Some(chunk) = crate::network::remote_chunk(chunk_x, chunk_z) {
+            return mesh_world_chunk(&chunk, &self.atlas);
+        }
+        let chunk = self.generator.generate(chunk_x, chunk_z);
+        let world_chunk = crate::save::WorldChunk::from_generated_with_seed(chunk, self.seed);
+        mesh_world_chunk(&world_chunk, &self.atlas)
+    }
+
+    /// Re-upload one column after a network Chunk Data / Block Change event.
+    unsafe fn replace_chunk(&mut self, chunk_x: i32, chunk_z: i32) {
+        let render = upload_chunk_mesh(self.chunk_mesh_data(chunk_x, chunk_z));
+        if let Some(index) = self
+            .chunks
+            .iter()
+            .position(|(x, z, _)| *x == chunk_x && *z == chunk_z)
+        {
+            let (_, _, old) = self.chunks.remove(index);
+            Self::unload_render(old);
+        }
+        if let Some(render) = render {
+            self.chunks.push((chunk_x, chunk_z, render));
         }
     }
 
@@ -618,9 +651,7 @@ impl TerrainView {
             for dz in -1..=1 {
                 let chunk_x = cx + dx;
                 let chunk_z = cz + dz;
-                let chunk = self.generator.generate(chunk_x, chunk_z);
-                let world_chunk = crate::save::WorldChunk::from_generated_with_seed(chunk, self.seed);
-                let data = mesh_world_chunk(&world_chunk, &self.atlas);
+                let data = self.chunk_mesh_data(chunk_x, chunk_z);
                 if let Some(render) = upload_chunk_mesh(data) {
                     self.chunks.push((chunk_x, chunk_z, render));
                 }
@@ -813,7 +844,7 @@ unsafe fn poll_keyboard() -> crate::player::Controls {
 
 /// Publish live session notifications to Lua on the render thread. The worker
 /// never touches the VM, so listeners stay on the single Lua-owning thread.
-fn pump_network() {
+fn pump_network(terrain: &mut TerrainView) {
     use crate::network::PlayEvent;
 
     for event in crate::network::drain_events() {
@@ -876,6 +907,107 @@ fn pump_network() {
             PlayEvent::PlayerLeave { name } => {
                 crate::events::emit("player_leave", &[("name", crate::events::Field::from(name.as_str()))]);
             }
+            PlayEvent::Chunk { x, z } => {
+                // The worker already stored the authoritative column. Remesh
+                // only this one instead of rebuilding the whole 3x3 window.
+                unsafe { terrain.replace_chunk(x, z) };
+                crate::events::emit(
+                    "chunk_load",
+                    &[
+                        ("x", crate::events::Field::Number(x as f64)),
+                        ("z", crate::events::Field::Number(z as f64)),
+                    ],
+                );
+            }
+            PlayEvent::ChunkUnload { x, z } => {
+                unsafe { terrain.replace_chunk(x, z) };
+                crate::events::emit(
+                    "chunk_unload",
+                    &[
+                        ("x", crate::events::Field::Number(x as f64)),
+                        ("z", crate::events::Field::Number(z as f64)),
+                    ],
+                );
+            }
+            PlayEvent::BlockChange { x, y, z, state } => {
+                let chunk_x = x.div_euclid(16);
+                let chunk_z = z.div_euclid(16);
+                unsafe { terrain.replace_chunk(chunk_x, chunk_z) };
+                crate::events::emit(
+                    "block_update",
+                    &[
+                        ("x", crate::events::Field::Number(x as f64)),
+                        ("y", crate::events::Field::Number(y as f64)),
+                        ("z", crate::events::Field::Number(z as f64)),
+                        ("state", crate::events::Field::Number(state as f64)),
+                    ],
+                );
+            }
+            PlayEvent::EntitySpawn { id, kind, x, y, z } => {
+                let entity = crate::entities::upsert(id as u64, &kind, [x as f32, y as f32, z as f32]);
+                crate::events::emit(
+                    "entity_spawn",
+                    &[
+                        ("id", crate::events::Field::Number(id as f64)),
+                        ("kind", crate::events::Field::from(entity.kind.as_str())),
+                        ("x", crate::events::Field::Number(x)),
+                        ("y", crate::events::Field::Number(y)),
+                        ("z", crate::events::Field::Number(z)),
+                    ],
+                );
+            }
+            PlayEvent::EntityMove { id, x, y, z, yaw, pitch } => {
+                crate::entities::set_position(id as u64, [x as f32, y as f32, z as f32]);
+                if let Some(yaw) = yaw {
+                    crate::entities::set_rotation(id as u64, [yaw, pitch.unwrap_or(0.0), 0.0]);
+                }
+                crate::events::emit(
+                    "entity_move",
+                    &[
+                        ("id", crate::events::Field::Number(id as f64)),
+                        ("x", crate::events::Field::Number(x)),
+                        ("y", crate::events::Field::Number(y)),
+                        ("z", crate::events::Field::Number(z)),
+                    ],
+                );
+            }
+            PlayEvent::EntityRemove { id } => {
+                crate::entities::remove(id as u64);
+                crate::events::emit(
+                    "entity_remove",
+                    &[("id", crate::events::Field::Number(id as f64))],
+                );
+            }
+            PlayEvent::PlayerPosition { x, y, z, yaw, pitch, teleport_id } => {
+                let player = &mut terrain.player;
+                player.x = x as f32;
+                // Protocol Y is feet height; the renderer camera uses eyes.
+                player.y = (y + 1.62) as f32;
+                player.z = z as f32;
+                player.yaw = (180.0 - yaw).to_radians();
+                player.pitch = (-pitch).to_radians();
+                player.vertical_velocity = 0.0;
+                player.on_ground = true;
+                crate::events::emit(
+                    "player_position",
+                    &[
+                        ("x", crate::events::Field::Number(x)),
+                        ("y", crate::events::Field::Number(y)),
+                        ("z", crate::events::Field::Number(z)),
+                        ("teleport_id", crate::events::Field::Number(teleport_id as f64)),
+                    ],
+                );
+            }
+            PlayEvent::TimeUpdate { world_age, time_of_day } => {
+                crate::save::set_world_time(time_of_day);
+                crate::events::emit(
+                    "time_update",
+                    &[
+                        ("world_age", crate::events::Field::Number(world_age as f64)),
+                        ("time_of_day", crate::events::Field::Number(time_of_day as f64)),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",
@@ -916,6 +1048,7 @@ pub fn run() -> c_int {
 
         let mut frame: u64 = 0;
         let mut tick_accumulator = 0.0f64;
+        let mut position_timer = 0.0f64;
         let mut terrain = TerrainView::new(crate::worldgen_bridge::current_seed());
         while WindowShouldClose() == 0 {
             // `Scheduler` in api_base.lua advances from this event; without it
@@ -930,10 +1063,14 @@ pub fn run() -> c_int {
             );
             crate::ui::poll_input();
             let controls = poll_keyboard();
-            pump_network();
-            if crate::ui::current_screen() == crate::ui::Screen::World {
+            pump_network(&mut terrain);
+            let online = crate::network::session_info()
+                .map(|info| info.phase == crate::network::SessionPhase::Online)
+                .unwrap_or(false);
+            if crate::ui::current_screen() == crate::ui::Screen::World && !online {
                 // Minecraft runs at 20 TPS; accumulate elapsed time instead of
-                // assuming a fixed frame rate.
+                // assuming a fixed frame rate. Online worlds follow the server
+                // Time Update packet instead of the local clock.
                 tick_accumulator += dt.min(0.25) * 20.0;
                 let ticks = tick_accumulator.floor() as i64;
                 if ticks > 0 {
@@ -950,7 +1087,29 @@ pub fn run() -> c_int {
             if crate::ui::current_screen() == crate::ui::Screen::World {
                 {
                     let TerrainView { generator, player, .. } = &mut terrain;
-                    crate::player::update(player, controls, dt as f32, |x, z| generator.surface_height(x, z));
+                    crate::player::update(player, controls, dt as f32, |x, z| {
+                        crate::network::remote_surface_height(x as f64, z as f64)
+                            .unwrap_or_else(|| generator.surface_height(x, z))
+                    });
+                }
+                if online {
+                    // Vanilla clients send a movement packet roughly every
+                    // 100 ms even while standing still.
+                    position_timer += dt;
+                    if position_timer >= 0.1 {
+                        position_timer = 0.0;
+                        let player = &terrain.player;
+                        let yaw = (180.0 - player.yaw.to_degrees()).rem_euclid(360.0);
+                        let pitch = -player.pitch.to_degrees();
+                        crate::network::send_player_position(
+                            player.x as f64,
+                            player.y as f64,
+                            player.z as f64,
+                            yaw,
+                            pitch,
+                            player.on_ground,
+                        );
+                    }
                 }
                 let player_cx = (terrain.player.x / 16.0).floor() as i32;
                 let player_cz = (terrain.player.z / 16.0).floor() as i32;

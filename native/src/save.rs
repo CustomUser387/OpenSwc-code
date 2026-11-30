@@ -336,9 +336,11 @@ fn generated_chunk(seed: i64, x: i32, z: i32) -> Chunk {
     ChunkGenerator::new(seed).generate(x, z)
 }
 
-/// Section-local index `y << 8 | z << 4 | x`, matching the vendored generator.
+/// Full-column index: section in the high bits, then local `y`, `z`, `x`.
+/// The vendored generator stores sixteen 16³ sections back-to-back, so masking
+/// out `y >> 4` would alias every vertical section onto section zero.
 pub const fn block_index(x: i32, y: i32, z: i32) -> usize {
-    (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
+    (((y >> 4) << 12) | ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
 }
 
 #[derive(Debug, Clone, PartialEq)]

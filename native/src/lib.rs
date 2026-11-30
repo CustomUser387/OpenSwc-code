@@ -17,6 +17,7 @@ mod entities;
 mod events;
 mod game_bindings;
 mod game_bindings_generated;
+mod java_protocol;
 mod json;
 mod lighting;
 mod localization;

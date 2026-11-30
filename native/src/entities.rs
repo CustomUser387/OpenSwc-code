@@ -106,6 +106,26 @@ pub fn spawn(kind: &str, position: Vec3, options: Json) -> u64 {
     id
 }
 
+/// Insert or update an entity with an identity assigned by a remote server.
+/// Local Lua spawns keep using `spawn`, whose ids are generated from `next`.
+pub fn upsert(id: u64, kind: &str, position: Vec3) -> Entity {
+    let entity = Entity {
+        id,
+        kind: if kind.is_empty() { "entity".to_owned() } else { kind.to_owned() },
+        position,
+        rotation: [0.0, 0.0, 0.0],
+        scale: [1.0, 1.0, 1.0],
+        health: 20.0,
+        name: String::new(),
+        visible: true,
+        options: Json::Object(BTreeMap::new()),
+    };
+    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    guard.next = guard.next.max(id.saturating_add(1));
+    guard.entities.insert(id, entity.clone());
+    entity
+}
+
 pub fn get(id: u64) -> Option<Entity> {
     state().lock().unwrap_or_else(|e| e.into_inner()).entities.get(&id).cloned()
 }

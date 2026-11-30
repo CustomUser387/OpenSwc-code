@@ -334,11 +334,51 @@
   ECDH/AES-CFB8 encryption, encrypted Java sessions, connected chunk/entity/
   movement packets, original mob visuals and shipped shader parity.
 
+### 2026-11-30 — Java 340 connected-world subset
+
+- Added `native/src/java_protocol.rs` with pure, host-tested codecs for protocol
+  340 Chunk Data (`0x20`): primary bit mask, indirect palettes with 4-bit
+  minimum, direct global palettes, packed big-endian longs, nested-y block
+  ordering, block/sky light nibbles, 256 biomes on ground-up packets, and
+  validated block-entity NBT tails. `block_index` in `save.rs` was corrected to
+  include the section in the high bits; previously every 16-block section
+  aliased onto section zero.
+- The live Java worker now decodes Unload Chunk (`0x1D`), Block Change (`0x0B`),
+  Multi Block Change (`0x10`), Keep Alive (`0x1F`), Player Position And Look
+  (`0x2F`) with relative flags, Time Update (`0x47`), Spawn Player/Mob (`0x05`/
+  `0x03`), three movement forms (`0x26`/`0x27`/`0x28`), Entity Teleport (`0x4C`)
+  and Destroy Entities (`0x32`). It replies to Keep Alive, sends Teleport
+  Confirm and emits serverbound Player Position And Look at ~10 Hz.
+- Server chunk columns are stored by `(cx, cz)` and cleared on session
+  start/end. `TerrainView` prefers them over generated fallback columns and
+  remeshes only the affected column on chunk/change/unload events. Online
+  collision uses remote surface height; online world time follows Time Update
+  instead of the local 20 TPS clock.
+- Events delivered on the Lua thread now include `chunk_load`, `chunk_unload`,
+  `block_update`, `entity_spawn`, `entity_move`, `entity_remove`,
+  `player_position` and `time_update`. `world.getBlock/getLight/getBiomeId`
+  prefer remote chunks, `players.list/get` include authored positions, and
+  `runtime.info()` reports `remote_chunks`, `remote_entities`, `world_time` and
+  server local-player coordinates where available. Remote entities are mirrored
+  into the stable native entity registry with server-assigned IDs.
+- Added a scripted loopback fake-server test that stores a real chunk packet,
+  exercises local-position sync and entity/time events, and verifies Keep
+  Alive/Teleport/movement replies. Host suite: **80/80**; codec suite covers
+  indirect/direct palettes, light/biomes, malformed sections, player-list
+  protocol-340 layout and packed coordinates.
+- Full `tools/build_all.ps1` rerun: host tests **80/80**, both native libraries,
+  Gradle `assembleDebug`, exports **10/10** both ABIs with no extras, Lua **5/5**,
+  signed parity APK, assets **1336/1336** byte-identical. Strings: arm64
+  2263/25048 shared (9.0%); armv7 2219/29995 shared (7.4%). These are coverage
+  metrics, not parity claims. Still absent: Bedrock gameplay beyond Start
+  Game/Text, interpreted block entities, signed crypto/encryption, original mob
+  visuals and shipped shader parity.
+
 ### Current next actions
 
-1. Decode Java chunk/entity/spawn/movement packets and keep a minimal live world
-   synchronized with the connected session.
-2. Add signed Bedrock JWT/ECDH, encrypted Java sessions and gameplay
+1. Extend Bedrock play-session decoding beyond Start Game/Text to chunk/entity
+   packets without faking signed JWT/ECDH encryption.
+2. Add signed Bedrock JWT/ECDH, encrypted Java sessions and remaining gameplay
    packet batches; do not fake their crypto.
 3. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (water, dynamic
    lights, full shader parity) into the custom terrain shader where feasible.

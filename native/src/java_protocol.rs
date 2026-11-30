@@ -1,0 +1,729 @@
+//! Clean-room codecs for Java Edition protocol 340 (Minecraft 1.12.2).
+//!
+//! The original binary advertises `Java340 chunk packet length`, so the live
+//! bridge uses these packet layouts instead of the newer flattened format.
+//! 1.12.2 still uses numeric block states (`block id << 4 | metadata`) in both
+//! chunk palettes and block-change packets, which matches the vendored world
+//! representation. Everything here is a pure function and is host-tested.
+
+use crate::save::{block_index, WorldChunk};
+use megacraft_worldgen::blocks::block_of;
+
+pub const PLAY: u8 = 0x20;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JavaChunk {
+    pub chunk: WorldChunk,
+    pub block_entities: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockChange {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub state: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiBlockChange {
+    pub chunk_x: i32,
+    pub chunk_z: i32,
+    pub changes: Vec<BlockChange>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerListDelta {
+    pub joined: Vec<String>,
+    pub left: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerPosition {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flags: u8,
+    pub teleport_id: i32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnEntity {
+    pub id: i64,
+    pub uuid: String,
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityMove {
+    pub id: i64,
+    pub dx: f64,
+    pub dy: f64,
+    pub dz: f64,
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityTeleport {
+    pub id: i64,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+struct Cursor<'a> {
+    data: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, offset: 0 }
+    }
+
+    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+        let end = self.offset.checked_add(count).ok_or("length overflow")?;
+        let slice = self.data.get(self.offset..end).ok_or("packet body is shorter than expected")?;
+        self.offset = end;
+        Ok(slice)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn bool(&mut self) -> Result<bool, String> {
+        Ok(self.u8()? != 0)
+    }
+
+    fn i16(&mut self) -> Result<i16, String> {
+        Ok(i16::from_be_bytes(self.take(2)?.try_into().expect("2 bytes")))
+    }
+
+    fn i32(&mut self) -> Result<i32, String> {
+        Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4 bytes")))
+    }
+
+    fn i64(&mut self) -> Result<i64, String> {
+        Ok(i64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes")))
+    }
+
+    fn f32(&mut self) -> Result<f32, String> {
+        Ok(f32::from_bits(self.take(4)?.try_into().map(u32::from_be_bytes).expect("4 bytes")))
+    }
+
+    fn f64(&mut self) -> Result<f64, String> {
+        Ok(f64::from_bits(self.take(8)?.try_into().map(u64::from_be_bytes).expect("8 bytes")))
+    }
+
+    fn varint(&mut self) -> Result<i32, String> {
+        let mut value: u32 = 0;
+        for index in 0..5 {
+            let byte = self.u8()?;
+            value |= ((byte & 0x7f) as u32) << (7 * index);
+            if byte & 0x80 == 0 {
+                return Ok(value as i32);
+            }
+        }
+        Err("unterminated VarInt".to_owned())
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        let length = self.varint()?.max(0) as usize;
+        let bytes = self.take(length)?;
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|e| e.to_string())
+    }
+
+    /// Java encodes UUIDs as two big-endian longs.
+    fn uuid(&mut self) -> Result<String, String> {
+        let high = self.i64()? as u64;
+        let low = self.i64()? as u64;
+        Ok(format!("{high:016x}{low:016x}"))
+    }
+}
+
+fn check_id(body: &[u8], expected: u8, name: &str) -> Result<(), String> {
+    if body.first() == Some(&expected) {
+        Ok(())
+    } else {
+        Err(format!("unexpected {name} packet"))
+    }
+}
+
+fn sign_extend(value: u64, bits: u32) -> i64 {
+    let shift = 64 - bits;
+    ((value << shift) as i64) >> shift
+}
+
+/// Java `Position`: 26-bit X/Z and 12-bit Y, big-endian in one Long.
+fn read_position(cursor: &mut Cursor<'_>) -> Result<(i32, i32, i32), String> {
+    let packed = cursor.i64()? as u64;
+    Ok((
+        sign_extend(packed >> 38, 26) as i32,
+        sign_extend(packed >> 26, 12) as i32,
+        sign_extend(packed & 0x03ff_ffff, 26) as i32,
+    ))
+}
+
+fn unpack_light(target: &mut [u8], base: usize, packed: &[u8]) {
+    for index in 0..4096 {
+        let byte = packed[index / 2];
+        let nibble = if index % 2 == 0 { byte & 0x0f } else { byte >> 4 };
+        target[base + index] = nibble;
+    }
+}
+
+/// Parse Java `Chunk Data` (0x20) into the same chunk layout used by saves and
+/// the terrain mesher. `dimension` decides whether the server included the
+/// optional 2048-byte sky-light array: only the Overworld carries it.
+pub fn parse_chunk_data(body: &[u8], dimension: i32) -> Result<JavaChunk, String> {
+    check_id(body, PLAY, "chunk data")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let chunk_x = cursor.i32()?;
+    let chunk_z = cursor.i32()?;
+    let ground_up = cursor.bool()?;
+    let primary_mask = cursor.varint()? as u32;
+    let size = cursor.varint()?;
+    if size < 0 {
+        return Err("negative chunk data size".to_owned());
+    }
+    // `cursor` starts after the packet ID, so convert its offset back to a
+    // whole-packet index before slicing the declared byte array.
+    let data_start = 1 + cursor.offset;
+    let data_end = data_start
+        .checked_add(size as usize)
+        .ok_or("chunk data size overflow")?;
+    if body.len() < data_end {
+        return Err("chunk data is shorter than its declared size".to_owned());
+    }
+    let mut data = Cursor::new(&body[data_start..data_end]);
+    let mut chunk = WorldChunk::new(chunk_x, chunk_z);
+    let include_sky = dimension == 0;
+
+    for section in 0..16usize {
+        if primary_mask & (1 << section) == 0 {
+            continue;
+        }
+        let bits = data.u8()?;
+        if bits == 0 || bits > 16 {
+            return Err(format!("unsupported bits per block {bits}"));
+        }
+        let effective = if bits <= 4 { 4 } else { bits } as usize;
+        let palette_length = data.varint()?;
+        if effective >= 9 {
+            if palette_length != 0 {
+                return Err("direct palette must be empty".to_owned());
+            }
+        } else if palette_length <= 0 || palette_length > 256 {
+            return Err("indirect palette has an invalid length".to_owned());
+        }
+        let mut palette = Vec::with_capacity(palette_length.max(0) as usize);
+        for _ in 0..palette_length {
+            palette.push(data.varint()? as u16);
+        }
+
+        let long_count = data.varint()?;
+        let expected_longs = 64usize * effective;
+        if long_count < 0 || long_count as usize != expected_longs {
+            return Err(format!(
+                "chunk section needs {expected_longs} longs, got {long_count}"
+            ));
+        }
+        let bytes = data.take(expected_longs * 8)?;
+        let longs: Vec<u64> = bytes
+            .chunks_exact(8)
+            .map(|chunk| u64::from_be_bytes(chunk.try_into().expect("8 bytes")))
+            .collect();
+        let mask = if effective == 64 { u64::MAX } else { (1u64 << effective) - 1 };
+        let base = section * 4096;
+        for index in 0..4096usize {
+            let bit = index * effective;
+            let first = bit / 64;
+            let shift = (bit % 64) as u32;
+            let raw = if shift as usize + effective <= 64 {
+                longs[first] >> shift
+            } else {
+                (longs[first] >> shift) | (longs[first + 1] << (64 - shift))
+            } & mask;
+            let state = if effective >= 9 {
+                raw as u16
+            } else {
+                *palette.get(raw as usize).ok_or("palette index is out of range")?
+            };
+            chunk.states[base + index] = state;
+        }
+
+        let block_light = data.take(2048)?;
+        unpack_light(&mut chunk.block_light, base, block_light);
+        if include_sky {
+            let sky_light = data.take(2048)?;
+            unpack_light(&mut chunk.sky_light, base, sky_light);
+        } else {
+            // The Nether and End do not transmit sky light; full sky keeps the
+            // mesher from rendering those chunks as if they were underground.
+            chunk.sky_light[base..base + 4096].fill(15);
+        }
+    }
+
+    if ground_up {
+        let biomes = data.take(256)?;
+        chunk.biomes.copy_from_slice(biomes);
+    }
+
+    // Block entities are NBT payloads after the byte array. They are skipped
+    // here but their count is reported so callers can see what was received.
+    let mut tail = Cursor::new(&body[data_end..]);
+    let entities = tail.varint()?.max(0) as usize;
+    for _ in 0..entities {
+        let length = tail.varint()?.max(0) as usize;
+        let payload = tail.take(length)?;
+        let _ = crate::save::parse_nbt(payload).map_err(|e| e.to_string())?;
+    }
+
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let mut height = 0;
+            for y in (0..256i32).rev() {
+                if block_of(chunk.states[block_index(x, y, z)]) != 0 {
+                    height = y + 1;
+                    break;
+                }
+            }
+            chunk.height_map[(z * 16 + x) as usize] = height;
+        }
+    }
+
+    Ok(JavaChunk { chunk, block_entities: entities })
+}
+
+/// Parse `Unload Chunk` (0x1D).
+pub fn parse_unload_chunk(body: &[u8]) -> Result<(i32, i32), String> {
+    check_id(body, 0x1d, "unload chunk")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    Ok((cursor.i32()?, cursor.i32()?))
+}
+
+/// Parse `Block Change` (0x0B).
+pub fn parse_block_change(body: &[u8]) -> Result<BlockChange, String> {
+    check_id(body, 0x0b, "block change")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let (x, y, z) = read_position(&mut cursor)?;
+    let state = cursor.varint()? as u16;
+    Ok(BlockChange { x, y, z, state })
+}
+
+/// Parse `Multi Block Change` (0x10).
+pub fn parse_multi_block_change(body: &[u8]) -> Result<MultiBlockChange, String> {
+    check_id(body, 0x10, "multi block change")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let chunk_x = cursor.i32()?;
+    let chunk_z = cursor.i32()?;
+    let count = cursor.varint()?.max(0) as usize;
+    let mut changes = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let horizontal = cursor.u8()?;
+        let y = cursor.u8()? as i32;
+        let state = cursor.varint()? as u16;
+        let x = (horizontal >> 4) as i32;
+        let z = (horizontal & 0x0f) as i32;
+        changes.push(BlockChange {
+            x: chunk_x * 16 + x,
+            y,
+            z: chunk_z * 16 + z,
+            state,
+        });
+    }
+    Ok(MultiBlockChange { chunk_x, chunk_z, changes })
+}
+
+/// Parse `Player List Item` (0x2E on protocol 340, 0x38 on 1.8).
+pub fn parse_player_list(body: &[u8], protocol: i32) -> Result<PlayerListDelta, String> {
+    let expected = if protocol == 340 { 0x2e } else { 0x38 };
+    check_id(body, expected, "player list")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let action = cursor.varint()?;
+    let count = cursor.varint()?.max(0) as usize;
+    let mut delta = PlayerListDelta { joined: Vec::new(), left: Vec::new() };
+    for _ in 0..count {
+        let uuid = if protocol == 340 { cursor.uuid()? } else { cursor.string()? };
+        match action {
+            0 => {
+                let name = cursor.string()?;
+                let properties = cursor.varint()?.max(0) as usize;
+                for _ in 0..properties {
+                    let _name = cursor.string()?;
+                    let _value = cursor.string()?;
+                    if cursor.bool()? {
+                        let _signature = cursor.string()?;
+                    }
+                }
+                let _gamemode = cursor.varint()?;
+                let _ping = cursor.varint()?;
+                if cursor.bool()? {
+                    let _display = cursor.string()?;
+                }
+                delta.joined.push(name);
+            }
+            1 => {
+                let _gamemode = cursor.varint()?;
+            }
+            2 => {
+                let _ping = cursor.varint()?;
+            }
+            3 => {
+                if cursor.bool()? {
+                    let _display = cursor.string()?;
+                }
+            }
+            4 => delta.left.push(uuid),
+            _ => return Err(format!("unknown player list action {action}")),
+        }
+    }
+    Ok(delta)
+}
+
+/// Parse `Player Position And Look` (0x2F). Relative coordinates are applied
+/// to the last known position when one is supplied by the session state.
+pub fn parse_player_position(
+    body: &[u8],
+    current: Option<(f64, f64, f64, f32, f32)>,
+) -> Result<PlayerPosition, String> {
+    check_id(body, 0x2f, "player position")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let (mut x, mut y, mut z) = (cursor.f64()?, cursor.f64()?, cursor.f64()?);
+    let (mut yaw, mut pitch) = (cursor.f32()?, cursor.f32()?);
+    let flags = cursor.u8()?;
+    let teleport_id = cursor.varint()?;
+    if flags & 0x01 != 0 {
+        x += current.map(|c| c.0).unwrap_or(0.0);
+    }
+    if flags & 0x02 != 0 {
+        y += current.map(|c| c.1).unwrap_or(0.0);
+    }
+    if flags & 0x04 != 0 {
+        z += current.map(|c| c.2).unwrap_or(0.0);
+    }
+    if flags & 0x08 != 0 {
+        yaw += current.map(|c| c.3).unwrap_or(0.0);
+    }
+    if flags & 0x10 != 0 {
+        pitch += current.map(|c| c.4).unwrap_or(0.0);
+    }
+    Ok(PlayerPosition { x, y, z, yaw, pitch, flags, teleport_id })
+}
+
+/// Parse `Spawn Player` (0x05).
+pub fn parse_spawn_player(body: &[u8]) -> Result<SpawnEntity, String> {
+    check_id(body, 0x05, "spawn player")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let uuid = cursor.uuid()?;
+    let x = cursor.f64()?;
+    let y = cursor.f64()?;
+    let z = cursor.f64()?;
+    let yaw = cursor.u8()? as f32 * 360.0 / 256.0;
+    let pitch = cursor.u8()? as f32 * 360.0 / 256.0 - 180.0;
+    Ok(SpawnEntity { id, uuid, kind: "player".to_owned(), x, y, z, yaw, pitch })
+}
+
+/// Parse `Spawn Mob` (0x03). The numeric registry type is kept verbatim; the
+/// original mob models/AI were not recoverable, so no type is invented.
+pub fn parse_spawn_mob(body: &[u8]) -> Result<SpawnEntity, String> {
+    check_id(body, 0x03, "spawn mob")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let uuid = cursor.uuid()?;
+    let kind_id = cursor.varint()?;
+    let x = cursor.f64()?;
+    let y = cursor.f64()?;
+    let z = cursor.f64()?;
+    let yaw = cursor.u8()? as f32 * 360.0 / 256.0;
+    let pitch = cursor.u8()? as f32 * 360.0 / 256.0 - 180.0;
+    let _head_pitch = cursor.u8()?;
+    let _velocity_x = cursor.i16()?;
+    let _velocity_y = cursor.i16()?;
+    let _velocity_z = cursor.i16()?;
+    Ok(SpawnEntity { id, uuid, kind: format!("mob:{kind_id}"), x, y, z, yaw, pitch })
+}
+
+/// Parse `Entity Relative Move` (0x26).
+pub fn parse_entity_relative_move(body: &[u8]) -> Result<EntityMove, String> {
+    check_id(body, 0x26, "entity relative move")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let move_delta = |cursor: &mut Cursor<'_>| -> Result<f64, String> {
+        Ok(cursor.i16()? as f64 / 4096.0)
+    };
+    let dx = move_delta(&mut cursor)?;
+    let dy = move_delta(&mut cursor)?;
+    let dz = move_delta(&mut cursor)?;
+    let _on_ground = cursor.bool()?;
+    Ok(EntityMove { id, dx, dy, dz, yaw: None, pitch: None })
+}
+
+/// Parse `Entity Look And Relative Move` (0x27).
+pub fn parse_entity_look_relative_move(body: &[u8]) -> Result<EntityMove, String> {
+    check_id(body, 0x27, "entity look and relative move")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let move_delta = |cursor: &mut Cursor<'_>| -> Result<f64, String> {
+        Ok(cursor.i16()? as f64 / 4096.0)
+    };
+    let dx = move_delta(&mut cursor)?;
+    let dy = move_delta(&mut cursor)?;
+    let dz = move_delta(&mut cursor)?;
+    let yaw = cursor.u8()? as f32 * 360.0 / 256.0;
+    let pitch = cursor.u8()? as f32 * 360.0 / 256.0 - 180.0;
+    let _on_ground = cursor.bool()?;
+    Ok(EntityMove { id, dx, dy, dz, yaw: Some(yaw), pitch: Some(pitch) })
+}
+
+/// Parse `Entity Look` (0x28).
+pub fn parse_entity_look(body: &[u8]) -> Result<EntityMove, String> {
+    check_id(body, 0x28, "entity look")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let yaw = cursor.u8()? as f32 * 360.0 / 256.0;
+    let pitch = cursor.u8()? as f32 * 360.0 / 256.0 - 180.0;
+    let _on_ground = cursor.bool()?;
+    Ok(EntityMove { id, dx: 0.0, dy: 0.0, dz: 0.0, yaw: Some(yaw), pitch: Some(pitch) })
+}
+
+/// Parse `Entity Teleport` (0x4C).
+pub fn parse_entity_teleport(body: &[u8]) -> Result<EntityTeleport, String> {
+    check_id(body, 0x4c, "entity teleport")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let x = cursor.f64()?;
+    let y = cursor.f64()?;
+    let z = cursor.f64()?;
+    let yaw = cursor.u8()? as f32 * 360.0 / 256.0;
+    let pitch = cursor.u8()? as f32 * 360.0 / 256.0 - 180.0;
+    let _on_ground = cursor.bool()?;
+    Ok(EntityTeleport { id, x, y, z, yaw, pitch })
+}
+
+/// Parse `Destroy Entities` (0x32).
+pub fn parse_destroy_entities(body: &[u8]) -> Result<Vec<i64>, String> {
+    check_id(body, 0x32, "destroy entities")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let count = cursor.varint()?.max(0) as usize;
+    let mut ids = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        ids.push(cursor.varint()? as i64);
+    }
+    Ok(ids)
+}
+
+/// Parse `Keep Alive` (0x1F).
+pub fn parse_keep_alive(body: &[u8]) -> Result<i64, String> {
+    check_id(body, 0x1f, "keep alive")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    cursor.i64()
+}
+
+/// Parse `Time Update` (0x47).
+pub fn parse_time_update(body: &[u8]) -> Result<(i64, i64), String> {
+    check_id(body, 0x47, "time update")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    Ok((cursor.i64()?, cursor.i64()?))
+}
+
+/// Encode a serverbound `Teleport Confirm` (0x00).
+pub fn teleport_confirm(id: i32) -> Vec<u8> {
+    let mut out = vec![0x00];
+    out.extend_from_slice(&crate::network::encode_varint(id));
+    out
+}
+
+/// Encode a serverbound `Keep Alive` (0x0B).
+pub fn keep_alive_reply(id: i64) -> Vec<u8> {
+    let mut out = vec![0x0b];
+    out.extend_from_slice(&id.to_be_bytes());
+    out
+}
+
+/// Encode a serverbound `Player Position And Look` (0x0E). The renderer passes
+/// eye coordinates; protocol 340 expects feet coordinates.
+pub fn player_position_packet(x: f64, eye_y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) -> Vec<u8> {
+    let mut out = vec![0x0e];
+    out.extend_from_slice(&x.to_be_bytes());
+    out.extend_from_slice(&(eye_y - 1.62).to_be_bytes());
+    out.extend_from_slice(&z.to_be_bytes());
+    out.extend_from_slice(&yaw.to_be_bytes());
+    out.extend_from_slice(&pitch.to_be_bytes());
+    out.push(on_ground as u8);
+    out
+}
+
+/// Deterministic protocol-340 chunk packet used by codec and live-session
+/// tests. Kept next to the parser so both suites agree on the wire layout.
+#[cfg(test)]
+pub fn test_chunk_packet(bits: u8, palette: &[i32], dimension: i32) -> Vec<u8> {
+    let effective = if bits <= 4 { 4 } else { bits } as usize;
+    let mut data = Vec::new();
+    data.push(bits);
+    data.extend_from_slice(&crate::network::encode_varint(palette.len() as i32));
+    for state in palette {
+        data.extend_from_slice(&crate::network::encode_varint(*state));
+    }
+    let longs = 64 * effective;
+    data.extend_from_slice(&crate::network::encode_varint(longs as i32));
+    let mut blocks = vec![0u8; longs * 8];
+    for (index, value) in if bits <= 4 { [(0usize, 1u64), (1, 2)] } else { [(0, 0x11), (1, 0x20)] } {
+        let bit = index * effective;
+        let first = bit / 64;
+        let shift = (bit % 64) as u32;
+        let mut current = u64::from_be_bytes(blocks[first * 8..first * 8 + 8].try_into().unwrap());
+        current |= value << shift;
+        blocks[first * 8..first * 8 + 8].copy_from_slice(&current.to_be_bytes());
+        if shift as usize + effective > 64 {
+            let next = first + 1;
+            let mut other = u64::from_be_bytes(blocks[next * 8..next * 8 + 8].try_into().unwrap());
+            other |= value >> (64 - shift);
+            blocks[next * 8..next * 8 + 8].copy_from_slice(&other.to_be_bytes());
+        }
+    }
+    data.extend_from_slice(&blocks);
+    data.extend_from_slice(&[0xff; 2048]); // block light
+    if dimension == 0 {
+        data.extend_from_slice(&[0xff; 2048]); // sky light
+    }
+    let mut biomes = vec![7u8; 256];
+    biomes[0] = 5;
+    data.extend_from_slice(&biomes);
+
+    let mut body = vec![PLAY];
+    body.extend_from_slice(&3i32.to_be_bytes());
+    body.extend_from_slice(&(-4i32).to_be_bytes());
+    body.push(1); // ground-up continuous
+    body.extend_from_slice(&crate::network::encode_varint(1)); // section 0
+    body.extend_from_slice(&crate::network::encode_varint(data.len() as i32));
+    body.extend_from_slice(&data);
+    body.extend_from_slice(&crate::network::encode_varint(0)); // no block entities
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::encode_varint;
+
+    fn put_position(out: &mut Vec<u8>, x: i64, y: i64, z: i64) {
+        let packed = ((x & 0x03ff_ffff) as u64) << 38
+            | ((y & 0x0fff) as u64) << 26
+            | (z & 0x03ff_ffff) as u64;
+        out.extend_from_slice(&(packed as i64).to_be_bytes());
+    }
+
+    #[test]
+    fn chunk_data_decodes_palette_and_light() {
+        let parsed = parse_chunk_data(&test_chunk_packet(4, &[0, 0x11, 0x20], 0), 0).expect("chunk");
+        assert_eq!(parsed.chunk.x, 3);
+        assert_eq!(parsed.chunk.z, -4);
+        assert_eq!(parsed.chunk.get_block(0, 0, 0), 0x11);
+        assert_eq!(parsed.chunk.get_block(1, 0, 0), 0x20);
+        assert_eq!(parsed.chunk.get_block(2, 0, 0), 0);
+        assert_eq!(parsed.chunk.light_at(1, 0, 0), (15, 15));
+        assert_eq!(parsed.chunk.biomes[0], 5);
+        assert_eq!(parsed.chunk.height_map[0], 1);
+        assert_eq!(parsed.block_entities, 0);
+    }
+
+    #[test]
+    fn chunk_data_decodes_direct_palette() {
+        let parsed = parse_chunk_data(&test_chunk_packet(13, &[], 0), 0).expect("direct chunk");
+        assert_eq!(parsed.chunk.get_block(0, 0, 0), 0x11);
+        assert_eq!(parsed.chunk.get_block(1, 0, 0), 0x20);
+    }
+
+    #[test]
+    fn chunk_data_rejects_malformed_sections() {
+        let mut packet = test_chunk_packet(4, &[0, 0x11, 0x20], 0);
+        // Byte 13 is the first section's Bits Per Block field.
+        packet[13] = 0;
+        assert!(parse_chunk_data(&packet, 0).is_err());
+        assert!(parse_chunk_data(&[PLAY, 0], 0).is_err());
+    }
+
+    #[test]
+    fn player_list_decodes_protocol_340_add_and_remove() {
+        let mut add = vec![0x2e];
+        add.extend_from_slice(&encode_varint(0));
+        add.extend_from_slice(&encode_varint(1));
+        add.extend_from_slice(&[0u8; 16]);
+        add.extend_from_slice(&encode_varint(3));
+        add.extend_from_slice(b"Bob");
+        add.extend_from_slice(&encode_varint(0)); // properties
+        add.extend_from_slice(&encode_varint(0)); // gamemode
+        add.extend_from_slice(&encode_varint(24)); // ping
+        add.push(0); // no display name
+        assert_eq!(
+            parse_player_list(&add, 340).expect("add"),
+            PlayerListDelta { joined: vec!["Bob".to_owned()], left: Vec::new() }
+        );
+
+        let mut remove = vec![0x2e];
+        remove.extend_from_slice(&encode_varint(4));
+        remove.extend_from_slice(&encode_varint(1));
+        remove.extend_from_slice(&[7u8; 16]);
+        assert_eq!(
+            parse_player_list(&remove, 340).expect("remove"),
+            PlayerListDelta { joined: Vec::new(), left: vec!["07070707070707070707070707070707".to_owned()] }
+        );
+    }
+
+    #[test]
+    fn position_and_block_change_use_packed_coordinates() {
+        let mut body = vec![0x0b];
+        put_position(&mut body, 17, -3, -9);
+        body.extend_from_slice(&encode_varint(0x51));
+        assert_eq!(
+            parse_block_change(&body).expect("change"),
+            BlockChange { x: 17, y: -3, z: -9, state: 0x51 }
+        );
+    }
+
+    #[test]
+    fn player_position_resolves_relative_flags() {
+        let mut body = vec![0x2f];
+        body.extend_from_slice(&1.0f64.to_be_bytes());
+        body.extend_from_slice(&2.0f64.to_be_bytes());
+        body.extend_from_slice(&3.0f64.to_be_bytes());
+        body.extend_from_slice(&10.0f32.to_be_bytes());
+        body.extend_from_slice(&20.0f32.to_be_bytes());
+        body.push(0x1f);
+        body.extend_from_slice(&encode_varint(9));
+        let parsed = parse_player_position(&body, Some((100.0, 200.0, 300.0, 180.0, -10.0)))
+            .expect("position");
+        assert_eq!((parsed.x, parsed.y, parsed.z), (101.0, 202.0, 303.0));
+        assert_eq!((parsed.yaw, parsed.pitch), (190.0, 10.0));
+        assert_eq!(parsed.teleport_id, 9);
+    }
+
+    #[test]
+    fn keepalive_time_and_destroy_packets_decode() {
+        let mut keep = vec![0x1f];
+        keep.extend_from_slice(&55i64.to_be_bytes());
+        assert_eq!(parse_keep_alive(&keep).expect("keep alive"), 55);
+        let mut time = vec![0x47];
+        time.extend_from_slice(&1000i64.to_be_bytes());
+        time.extend_from_slice(&6000i64.to_be_bytes());
+        assert_eq!(parse_time_update(&time).expect("time"), (1000, 6000));
+        let mut destroy = vec![0x32];
+        destroy.extend_from_slice(&encode_varint(2));
+        destroy.extend_from_slice(&encode_varint(7));
+        destroy.extend_from_slice(&encode_varint(9));
+        assert_eq!(parse_destroy_entities(&destroy).expect("destroy"), vec![7, 9]);
+    }
+}
