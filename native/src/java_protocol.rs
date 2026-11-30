@@ -642,6 +642,38 @@ pub fn parse_change_game_state(body: &[u8]) -> Result<(u8, f32), String> {
     Ok((reason, value))
 }
 
+/// Parse `Entity Head Rotation` (0x36).
+pub fn parse_entity_head_rotation(body: &[u8]) -> Result<(i32, f32), String> {
+    check_id(body, 0x36, "entity head rotation")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let head_yaw = cursor.u8()? as f32 * 360.0 / 256.0;
+    Ok((entity_id, head_yaw))
+}
+
+/// Parse `Attach Entity` (0x3D).
+pub fn parse_attach_entity(body: &[u8]) -> Result<(i32, i32, bool), String> {
+    check_id(body, 0x3d, "attach entity")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.i32()?;
+    let vehicle_id = cursor.i32()?;
+    let leash = cursor.bool()?;
+    Ok((entity_id, vehicle_id, leash))
+}
+
+/// Parse `Set Passengers` (0x43).
+pub fn parse_set_passengers(body: &[u8]) -> Result<(i32, Vec<i32>), String> {
+    check_id(body, 0x43, "set passengers")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let vehicle_id = cursor.varint()?;
+    let count = cursor.varint()?.max(0) as usize;
+    let mut passengers = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        passengers.push(cursor.varint()?);
+    }
+    Ok((vehicle_id, passengers))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -945,5 +977,30 @@ mod tests {
         let (reason, value) = parse_change_game_state(&state).expect("state");
         assert_eq!(reason, 3);
         assert!((value - 1.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn entity_head_attach_and_passengers_decode() {
+        let mut head = vec![0x36];
+        head.extend_from_slice(&encode_varint(7));
+        head.push(64); // 90 degrees
+        let (id, yaw) = parse_entity_head_rotation(&head).expect("head");
+        assert_eq!(id, 7);
+        assert!((yaw - 90.0).abs() < 0.01);
+
+        let mut attach = vec![0x3d];
+        attach.extend_from_slice(&5i32.to_be_bytes());
+        attach.extend_from_slice(&9i32.to_be_bytes());
+        attach.push(1);
+        assert_eq!(parse_attach_entity(&attach).expect("attach"), (5, 9, true));
+
+        let mut passengers = vec![0x43];
+        passengers.extend_from_slice(&encode_varint(10));
+        passengers.extend_from_slice(&encode_varint(2));
+        passengers.extend_from_slice(&encode_varint(11));
+        passengers.extend_from_slice(&encode_varint(12));
+        let (vehicle, list) = parse_set_passengers(&passengers).expect("passengers");
+        assert_eq!(vehicle, 10);
+        assert_eq!(list, vec![11, 12]);
     }
 }

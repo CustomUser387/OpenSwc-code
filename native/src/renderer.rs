@@ -1198,6 +1198,35 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::EntityHeadRotation { entity_id, head_yaw } => {
+                crate::events::emit(
+                    "entity_head_rotation",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("head_yaw", crate::events::Field::Number(head_yaw as f64)),
+                    ],
+                );
+            }
+            PlayEvent::EntityAttach { entity_id, vehicle_id, leash } => {
+                crate::events::emit(
+                    "entity_attach",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("vehicle_id", crate::events::Field::Number(vehicle_id as f64)),
+                        ("leash", crate::events::Field::Bool(leash)),
+                    ],
+                );
+            }
+            PlayEvent::EntityPassengers { vehicle_id, passengers } => {
+                let passenger_str = passengers.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+                crate::events::emit(
+                    "entity_passengers",
+                    &[
+                        ("vehicle_id", crate::events::Field::Number(vehicle_id as f64)),
+                        ("passengers", crate::events::Field::from(passenger_str.as_str())),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",

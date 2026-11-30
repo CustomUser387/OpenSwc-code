@@ -207,6 +207,19 @@ pub enum PlayEvent {
         reason: u8,
         value: f32,
     },
+    EntityHeadRotation {
+        entity_id: i32,
+        head_yaw: f32,
+    },
+    EntityAttach {
+        entity_id: i32,
+        vehicle_id: i32,
+        leash: bool,
+    },
+    EntityPassengers {
+        vehicle_id: i32,
+        passengers: Vec<i32>,
+    },
     Disconnect {
         reason: String,
     },
@@ -1025,6 +1038,18 @@ fn java_play_session(
             Some(0x1e) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (reason, value) = jp::parse_change_game_state(&body)?;
                 publish(generation, PlayEvent::GameState { reason, value });
+            }
+            Some(0x36) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, head_yaw) = jp::parse_entity_head_rotation(&body)?;
+                publish(generation, PlayEvent::EntityHeadRotation { entity_id, head_yaw });
+            }
+            Some(0x3d) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, vehicle_id, leash) = jp::parse_attach_entity(&body)?;
+                publish(generation, PlayEvent::EntityAttach { entity_id, vehicle_id, leash });
+            }
+            Some(0x43) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (vehicle_id, passengers) = jp::parse_set_passengers(&body)?;
+                publish(generation, PlayEvent::EntityPassengers { vehicle_id, passengers });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
