@@ -17,7 +17,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 | Structures / prefabs | Upstream pins vendored | Loader compiled | Cuberite 7fd3fa5c prefabs staged in `native/vendor/cuberite`; `structures.rs` parses 14 cubesets / 191 pieces and decorates generated chunks deterministically. Horizon c9dd1c5 returns HTTP 404. |
 | Mobs / gameplay | Upstream pin unavailable | Minimal registry | `entities.rs` keeps stable IDs, position/rotation/scale, health, visibility, names and arbitrary options for `g.entities.*`, `g.world.spawnMob/dropItem/getEntities`. No Horizon AI, animations or models were recovered; `HORIZON_MOBS_UPSTREAM.txt` was in the missing ZIP. |
 | Localization / UI | Clean-room `.lang` tables + recovered UI Lua | Localized menus + HUD | Five authored locale tables and `native/src/localization.rs` format `%s`/`%1$s` keys; `ui.rs` drives Main/Worlds/Multiplayer/Settings/World screens, keyboard/JNI navigation, locale cycling persisted in settings, `ui_screen`/`ui_action` events, and the renderer draws localized labels plus chat/toasts. Arbitrary Lua-defined widgets/windows are still stubbed. |
-| Networking / LAN | RakNet + Java bridge identified | Unencrypted Java login/join + codecs | `native/src/network.rs` implements RakNet magic/ping/pong, Open Connection Request/Reply 1/2 with inverted IPv4 addresses, reliable frame sets, Java VarInt/handshake/status (protocols 4/47/340), Bedrock batches, and an unencrypted Java login worker that sends Login Start and waits for Login Success/Join Game. `g.worlds.enter` and the Multiplayer connect item start it; `runtime.info()` exposes `session_phase`, Lua `pm.NetworkStatus` records `network_status`, and the renderer shows host/port/phase. Encryption, Bedrock login and gameplay packets remain unimplemented. |
+| Networking / LAN | RakNet + Java bridge identified | Offline Bedrock + unencrypted Java login | `native/src/network.rs` implements RakNet magic/ping/pong, Open Connection Request/Reply 1/2 with inverted IPv4 addresses, reliable frame sets, Java VarInt/handshake/status (protocols 4/47/340), Bedrock batches, and an unencrypted Java login worker that sends Login Start and waits for Login Success/Join Game. `g.worlds.enter` and the Multiplayer connect item start it; `runtime.info()` exposes `session_phase`, Lua `pm.NetworkStatus` records `network_status`, and the renderer shows host/port/phase. Bedrock now completes Reply 2, ACKs, Connection Request Accepted, New Incoming Connection and a protocol-113 Login batch (zlib) to Play Status using clean-room offline JWT fixtures. Signed ES384 chains, ECDH/AES-CFB8 encryption and gameplay packets remain unimplemented. |
 | Save format | Anvil/NBT identified from strings and Cuberite tools | NBT + region + JSON | `native/src/save.rs` parses/writes generic NBT, reads/writes 4 KiB Anvil region sectors with zlib/gzip, preserves unknown MegaCraft NBT tags, converts generated chunks to/from mc-rs `PopChunk`, and saves `level.json`/`player.json`; Lua world bindings use the in-memory chunk |
 | Sound system | `raudio`/miniaudio identified | Loader + playback | `native/src/audio.rs` parses `sounds.json`, registers Lua `SoundDefinition`s and applies distance/pan; hidden `native/src/audio_bridge.c` loads OGG/WAV from `assets/sound/**` via `AAssetManager` and calls raylib. |
 
@@ -35,8 +35,8 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 - `tools/check_lua.py`: 5/5 Lua modules parse under Lua 5.4.9.
 - `tools/gen_game_bindings.py`: regenerates the exhaustive 32-module / 145-function
   native binding list from `native/lua/api_*.lua`, including dynamic `register` calls.
-- `cargo test --release`: **59/59** host tests pass (Lua VM + generated `g.*` surface,
-  RakNet offline handshake/reliable frames, Java login/join codecs and local fake-server sessions, Bedrock batches,
+- `cargo test --release`: **62/62** host tests pass (Lua VM + generated `g.*` surface,
+  RakNet offline handshake/reliable frames, Java login/join codecs and local fake-server sessions, Bedrock reply2/ACK/login/zlib handshake with a local UDP peer,
   sounds.json/positional audio, NBT/Anvil/JSON save layer, Cuberite prefabs, worldgen
   surface cubes, player movement/ground collision/look clamping, lighting/fog parameters,
   event priority/cancel, chat commands, settings/storage round trips,
@@ -45,8 +45,8 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 ## What would move the needle most
 
 1. Wire shipped `terrain_compat.fragment`/`render_lights.glsl` uniforms where feasible; improve fog/daylight/water. Mob visuals remain blocked by missing Horizon/assets.
-2. Finish encrypted Java sessions, Bedrock login, RakNet connected control
-   messages and game packet batches.
+2. Finish signed Bedrock JWT/ECDH, encrypted Java sessions and gameplay
+   packet batches.
 3. Finish the JADX repair pass using the smali as ground truth and verify Gradle
    Java compilation with the recovered classes included.
 4. Port Horizon mob/structure definitions only if a mirror of commit `c9dd1c5`

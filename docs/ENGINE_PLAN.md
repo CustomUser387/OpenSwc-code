@@ -64,7 +64,10 @@ unencrypted Java login/join worker (Login Start -> Login Success -> Join Game),
 with the player name taken from the `player_name` setting. The Multiplayer
 connect item restarts it, `runtime.info()` exposes `session_phase`, Lua
 `pm.NetworkStatus` records `network_status`, and the renderer shows host/port/phase.
-Encryption, Bedrock login and gameplay packets are still pending.
+Bedrock login also reaches `Play Status` through Reply 2, ACKs, Connection
+Request Accepted, New Incoming Connection and a zlib-compressed protocol-113
+Login batch, but only with clean-room offline JWT fixtures. Signed ES384
+chains, ECDH/AES-CFB8 encryption and gameplay packets are still pending.
 P4 building: `native/src/audio.rs` parses `sounds.json`, registers Lua sound
 definitions, computes distance falloff/stereo pan and calls a hidden C bridge into
 raylib `raudio`; OGG/WAV files are read from the APK AssetManager. No live gameplay
@@ -89,6 +92,6 @@ latest chat/toast line. World changes and app shutdown emit
 encrypted sessions and gameplay packets are still missing; greedy meshes and a
 clean-room subset of the shipped shader uniforms are wired. The repaired Java
 launcher compiles all 102 derived sources with the original JNI descriptors.
-Host suite: **59/59** tests pass; both ABIs keep exactly 10 dynamic exports;
+Host suite: **62/62** tests pass; both ABIs keep exactly 10 dynamic exports;
 full `tools/build_all.ps1` is green. See `docs/COVERAGE.md` and
 `docs/JAVA_RECOVERY.md`.

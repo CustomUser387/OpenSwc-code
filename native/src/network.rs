@@ -7,6 +7,7 @@
 //! P3 in `docs/ENGINE_PLAN.md`: they are pure functions, so they are tested on
 //! the host before any Android socket is opened.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -206,34 +207,107 @@ fn probe_bedrock(session: &NetworkSession) -> Result<String, String> {
     let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     socket.set_read_timeout(Some(Duration::from_secs(2))).ok();
     socket.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    let mut buffer = [0u8; 4096];
     let now = now_ms();
-    socket.send_to(&unconnected_ping(now, 0), target).map_err(|e| e.to_string())?;
-    let mut buffer = [0u8; 2048];
+    let client_guid = 0x0102_0304_0506_0708u64;
+
+    socket.send_to(&unconnected_ping(now, client_guid), target).map_err(|e| e.to_string())?;
     let (read, from) = socket.recv_from(&mut buffer).map_err(|e| e.to_string())?;
     let pong = parse_unconnected_pong(&buffer[..read]).map_err(|e| e.to_string())?;
 
-    // Continue the offline handshake through Open Connection Request/Reply 1.
-    // The reply carries the server GUID and chosen MTU, proving the endpoint is
-    // a RakNet peer rather than anything that answered the unconnected ping.
     socket
         .send_to(&open_connection_request_1(1400, 11), target)
         .map_err(|e| e.to_string())?;
     let (read, _) = socket.recv_from(&mut buffer).map_err(|e| e.to_string())?;
-    let reply = parse_open_connection_reply_1(&buffer[..read]).map_err(|e| e.to_string())?;
-    if reply.server_guid != pong.server_guid {
+    let reply1 = parse_open_connection_reply_1(&buffer[..read]).map_err(|e| e.to_string())?;
+    if reply1.server_guid != pong.server_guid {
         return Err("RakNet GUID mismatch".to_owned());
     }
+
     let local = socket.local_addr().map_err(|e| e.to_string())?;
     socket
-        .send_to(&open_connection_request_2(&local.ip(), session.port, reply.mtu, 0), from)
+        .send_to(
+            &open_connection_request_2(&local.ip(), session.port, reply1.mtu, client_guid),
+            from,
+        )
         .map_err(|e| e.to_string())?;
-    let _ = socket.recv_from(&mut buffer); // Open Connection Reply 2 ends the offline phase.
+    let (read, _) = socket.recv_from(&mut buffer).map_err(|e| e.to_string())?;
+    let reply2 = parse_open_connection_reply_2(&buffer[..read]).map_err(|e| e.to_string())?;
+    if reply2.server_guid != pong.server_guid {
+        return Err("RakNet reply 2 GUID mismatch".to_owned());
+    }
+    socket.send_to(&encode_ack(0), from).map_err(|e| e.to_string())?;
 
-    // A framed reliable-ordered connected ping keeps the session alive and
-    // exercises the same frame format game packets use.
-    let ping = frame_set(1, &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07], 3);
-    let _ = socket.send_to(&ping, target);
-    Ok(pong.server_id)
+    let request = connection_request(now, client_guid, false);
+    socket
+        .send_to(&frame_set(0, &request, 3), from)
+        .map_err(|e| e.to_string())?;
+    let mut accepted_time = now;
+    let mut accepted_sequence = 0;
+    let mut connected = false;
+    for _ in 0..8 {
+        let (read, _) = socket.recv_from(&mut buffer).map_err(|e| e.to_string())?;
+        let frames = parse_frame_set(&buffer[..read]).map_err(|e| e.to_string())?;
+        for frame in &frames.frames {
+            if frame.body.first() == Some(&0x10) {
+                let (request_time, time) = parse_connection_request_accepted(&frame.body)
+                    .map_err(|e| e.to_string())?;
+                if request_time != now {
+                    return Err("RakNet connection request timestamp mismatch".to_owned());
+                }
+                accepted_time = time;
+                accepted_sequence = frames.sequence;
+                connected = true;
+            }
+        }
+        if connected {
+            break;
+        }
+    }
+    if !connected {
+        return Err("RakNet connection request was not accepted".to_owned());
+    }
+    socket
+        .send_to(&encode_ack(accepted_sequence), from)
+        .map_err(|e| e.to_string())?;
+    let incoming = new_incoming_connection(&local.ip(), local.port(), now, accepted_time);
+    socket
+        .send_to(&frame_set(1, &incoming, 3), from)
+        .map_err(|e| e.to_string())?;
+
+    let (chain, client) = bedrock_offline_login_fixtures(
+        &session.username,
+        &format!("{}:{}", session.host, session.port),
+        now,
+    );
+    let login = bedrock_login_packet(113, &chain, &client);
+    socket
+        .send_to(&frame_set(2, &bedrock_batch_zlib(&[login]), 3), from)
+        .map_err(|e| e.to_string())?;
+
+    for _ in 0..8 {
+        let (read, _) = socket.recv_from(&mut buffer).map_err(|e| e.to_string())?;
+        if buffer[0] == 0xc0 || buffer[0] == 0xc8 {
+            continue; // ACK/NACK for our reliable frames, not a game packet.
+        }
+        let frames = frame_bodies(&buffer[..read])?;
+        for body in frames {
+            if body.first() != Some(&0xfe) {
+                continue;
+            }
+            let packets = parse_bedrock_batch(&body).map_err(|e| e.to_string())?;
+            for packet in packets {
+                if packet.first() != Some(&0x02) {
+                    continue;
+                }
+                return match parse_bedrock_play_status(&packet).map_err(|e| e.to_string())? {
+                    0 => Ok(pong.server_id),
+                    status => Err(format!("Bedrock login rejected with play status {status}")),
+                };
+            }
+        }
+    }
+    Err("Bedrock login ended before Play Status".to_owned())
 }
 
 #[allow(dead_code)] // retained for the server-list status query path
@@ -428,6 +502,7 @@ pub enum NetworkError {
     BadMagic,
     InvalidUtf8,
     UnsupportedJavaProtocol(i32),
+    RakNet(String),
 }
 
 impl fmt::Display for NetworkError {
@@ -536,6 +611,209 @@ pub fn parse_open_connection_reply_1(data: &[u8]) -> Result<OpenConnectionReply1
     }
     let mtu = u16::from_be_bytes(data[offset..offset + 2].try_into().expect("2 bytes"));
     Ok(OpenConnectionReply1 { server_guid, mtu })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenConnectionReply2 {
+    pub server_guid: u64,
+    pub cookie: u16,
+    pub mtu: u16,
+}
+
+/// RakNet `ID_OPEN_CONNECTION_REPLY_2` (0x08). The cookie is echoed from the
+/// server's choice; MegaCraft's legacy bridge uses the non-secure layout.
+pub fn open_connection_reply_2(server_guid: u64, cookie: u16, mtu: u16) -> Vec<u8> {
+    let mut out = vec![0x08];
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.extend_from_slice(&be_u64(server_guid));
+    out.extend_from_slice(&be_u16(cookie));
+    out.extend_from_slice(&be_u16(mtu));
+    out
+}
+
+pub fn parse_open_connection_reply_2(data: &[u8]) -> Result<OpenConnectionReply2, NetworkError> {
+    if data.first() != Some(&0x08) {
+        return Err(NetworkError::BadPacketId { expected: 0x08, actual: data.first().copied().unwrap_or(0) });
+    }
+    if data.len() < 29 {
+        return Err(NetworkError::TooShort { expected: 29, actual: data.len() });
+    }
+    if data[1..17] != RAKNET_MAGIC {
+        return Err(NetworkError::BadMagic);
+    }
+    Ok(OpenConnectionReply2 {
+        server_guid: u64::from_be_bytes(data[17..25].try_into().expect("8 bytes")),
+        cookie: u16::from_be_bytes(data[25..27].try_into().expect("2 bytes")),
+        mtu: u16::from_be_bytes(data[27..29].try_into().expect("2 bytes")),
+    })
+}
+
+/// RakNet ACK (`0xc0`) for one received datagram sequence.
+pub fn encode_ack(sequence: u32) -> Vec<u8> {
+    let mut out = vec![0xc0, 1];
+    out.extend_from_slice(&triad_le(sequence));
+    out
+}
+
+/// Parse the single-sequence ACKs produced by `encode_ack`. Ranges are not
+/// emitted by this rebuild and are deliberately rejected.
+pub fn parse_ack(data: &[u8]) -> Result<Vec<u32>, NetworkError> {
+    if data.first() != Some(&0xc0) {
+        return Err(NetworkError::BadPacketId { expected: 0xc0, actual: data.first().copied().unwrap_or(0) });
+    }
+    if data.len() < 2 {
+        return Err(NetworkError::TooShort { expected: 2, actual: data.len() });
+    }
+    let mut offset = 2;
+    let mut sequences = Vec::with_capacity(data[1] as usize);
+    for _ in 0..data[1] {
+        if data.len() < offset + 3 {
+            return Err(NetworkError::TooShort { expected: offset + 3, actual: data.len() });
+        }
+        let mut sequence = data[offset] as u32;
+        sequence |= (data[offset + 1] as u32) << 8;
+        sequence |= (data[offset + 2] as u32) << 16;
+        offset += 3;
+        if data[offset - 1] & 0x80 != 0 {
+            return Err(NetworkError::RakNet("ACK ranges are not supported".to_owned()));
+        }
+        sequences.push(sequence);
+    }
+    Ok(sequences)
+}
+
+fn system_addresses() -> Vec<u8> {
+    let mut out = Vec::with_capacity(20 * 7);
+    let zero = IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0));
+    for _ in 0..20 {
+        out.extend_from_slice(&encode_address(&zero, 0));
+    }
+    out
+}
+
+/// RakNet `ID_CONNECTION_REQUEST_ACCEPTED` (0x10) with the client address and
+/// the 20 internal system addresses used by the legacy Bedrock handshake.
+pub fn connection_request_accepted(
+    client_ip: &IpAddr,
+    client_port: u16,
+    request_time: u64,
+    accepted_time: u64,
+) -> Vec<u8> {
+    let mut out = vec![0x10];
+    out.extend_from_slice(&encode_address(client_ip, client_port));
+    out.extend_from_slice(&system_addresses());
+    out.extend_from_slice(&be_u64(request_time));
+    out.extend_from_slice(&be_u64(accepted_time));
+    out
+}
+
+pub fn parse_connection_request_accepted(data: &[u8]) -> Result<(u64, u64), NetworkError> {
+    if data.first() != Some(&0x10) {
+        return Err(NetworkError::BadPacketId { expected: 0x10, actual: data.first().copied().unwrap_or(0) });
+    }
+    if data.len() < 17 {
+        return Err(NetworkError::TooShort { expected: 17, actual: data.len() });
+    }
+    let offset = data.len() - 16;
+    Ok((
+        u64::from_be_bytes(data[offset..offset + 8].try_into().expect("8 bytes")),
+        u64::from_be_bytes(data[offset + 8..].try_into().expect("8 bytes")),
+    ))
+}
+
+/// RakNet `ID_NEW_INCOMING_CONNECTION` (0x13), sent after the accepted reply so
+/// the peer considers the connection usable before the Login packet.
+pub fn new_incoming_connection(
+    client_ip: &IpAddr,
+    client_port: u16,
+    request_time: u64,
+    accepted_time: u64,
+) -> Vec<u8> {
+    let mut out = vec![0x13];
+    out.extend_from_slice(&encode_address(client_ip, client_port));
+    out.extend_from_slice(&system_addresses());
+    out.extend_from_slice(&be_u64(request_time));
+    out.extend_from_slice(&be_u64(accepted_time));
+    out
+}
+
+/// Bedrock protocol 113 `Login` packet body. The JWT payloads are supplied by
+/// the caller; no ES384 signing claim is made for this rebuild.
+pub fn bedrock_login_packet(protocol: i32, chain_json: &str, client_json: &str) -> Vec<u8> {
+    let mut payload = encode_varint(chain_json.len() as i32);
+    payload.extend_from_slice(chain_json.as_bytes());
+    payload.extend_from_slice(&encode_varint(client_json.len() as i32));
+    payload.extend_from_slice(client_json.as_bytes());
+    let mut out = vec![0x01];
+    out.extend_from_slice(&(protocol as u32).to_le_bytes());
+    out.push(0);
+    out.extend_from_slice(&encode_varint(payload.len() as i32));
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn json_object(fields: &[(&str, crate::json::Json)]) -> crate::json::Json {
+    crate::json::Json::Object(
+        fields
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect::<BTreeMap<_, _>>(),
+    )
+}
+
+/// Deterministic offline login fixtures. Real servers require signed ES384
+/// chains and an ECDH/AES-CFB8 handshake; neither is faked here. The layout is
+/// byte-compatible so local/offline peers can exercise the full handshake.
+pub fn bedrock_offline_login_fixtures(
+    username: &str,
+    server_address: &str,
+    client_random_id: u64,
+) -> (String, String) {
+    let chain_token = format!("offline-chain.{username}");
+    let chain = json_object(&[(
+        "chain",
+        crate::json::Json::Array(vec![crate::json::Json::String(chain_token)]),
+    )])
+    .to_json_string();
+    let client = json_object(&[
+        ("ADRole", crate::json::Json::String("2".to_owned())),
+        ("ClientRandomId", crate::json::Json::String(client_random_id.to_string())),
+        ("CurrentInputMode", crate::json::Json::String("2".to_owned())),
+        ("DefaultInputMode", crate::json::Json::String("2".to_owned())),
+        ("DeviceModel", crate::json::Json::String("MegaCraft-OpenSource".to_owned())),
+        ("DeviceOS", crate::json::Json::String("1".to_owned())),
+        ("GameVersion", crate::json::Json::String("1.1.5".to_owned())),
+        ("GuiScale", crate::json::Json::String("0".to_owned())),
+        ("LanguageCode", crate::json::Json::String("en_US".to_owned())),
+        ("ServerAddress", crate::json::Json::String(server_address.to_owned())),
+        ("SkinData", crate::json::Json::String(String::new())),
+        ("SkinId", crate::json::Json::String("Standard_Custom".to_owned())),
+        ("TenantId", crate::json::Json::String(String::new())),
+        ("UIProfile", crate::json::Json::String("1".to_owned())),
+    ])
+    .to_json_string();
+    (chain, client)
+}
+
+/// Parse Bedrock `Play Status` (packet 0x02 inside a batch). Zero means login
+/// success; the remaining values mirror the protocol's failure reasons.
+pub fn parse_bedrock_play_status(data: &[u8]) -> Result<i32, NetworkError> {
+    if data.first() != Some(&0x02) {
+        return Err(NetworkError::BadPacketId { expected: 0x02, actual: data.first().copied().unwrap_or(0) });
+    }
+    if data.len() < 5 {
+        return Err(NetworkError::TooShort { expected: 5, actual: data.len() });
+    }
+    Ok(i32::from_be_bytes(data[1..5].try_into().expect("4 bytes")))
+}
+
+fn frame_bodies(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    Ok(parse_frame_set(data)
+        .map_err(|error| error.to_string())?
+        .frames
+        .into_iter()
+        .map(|frame| frame.body)
+        .collect())
 }
 
 /// RakNet address structure: IPv4 octets are bitwise inverted and the port is
@@ -734,11 +1012,12 @@ pub fn java_packet(body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Bedrock batch frame (0xfe). The payload is an uncompressed count + frames;
-/// real servers zlib-compress it, which is the next step once a zlib crate is
-/// vendored. Keeping it uncompressed makes the codec deterministic on the host.
+/// Bedrock batch frame (0xfe) with compression type `0`. The uncompressed
+/// count + frames layout is deterministic on the host; `bedrock_batch_zlib`
+/// produces the compressed type `2` form used by real servers.
 pub fn bedrock_batch(packets: &[Vec<u8>]) -> Vec<u8> {
-    let mut payload = encode_varint(packets.len() as i32);
+    let mut payload = vec![0u8]; // Bedrock compression type: none.
+    payload.extend_from_slice(&encode_varint(packets.len() as i32));
     for packet in packets {
         payload.extend_from_slice(&encode_varint(packet.len() as i32));
         payload.extend_from_slice(packet);
@@ -749,7 +1028,26 @@ pub fn bedrock_batch(packets: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// Decode an uncompressed Bedrock batch produced by `bedrock_batch`.
+/// Build a zlib-compressed Bedrock batch, the form real protocol 113 servers
+/// expect. `bedrock_batch` remains the deterministic uncompressed path used by
+/// local/offline peers and byte-level codec tests.
+pub fn bedrock_batch_zlib(packets: &[Vec<u8>]) -> Vec<u8> {
+    let plain = bedrock_batch(packets);
+    // Strip the 0xfe id and the uncompressed payload length, keeping only the
+    // compression byte + packet count/frames that Bedrock actually compresses.
+    let (_, length_bytes) = decode_varint(&plain[1..]).expect("own batch length");
+    let mut payload = vec![2u8]; // Bedrock compression type: zlib.
+    payload.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(
+        &plain[2 + length_bytes..],
+        6,
+    ));
+    let mut out = vec![0xfe];
+    out.extend_from_slice(&encode_varint(payload.len() as i32));
+    out.extend_from_slice(&payload);
+    out
+}
+
+/// Decode Bedrock batches with either compression type (`0` or `2`).
 pub fn parse_bedrock_batch(data: &[u8]) -> Result<Vec<Vec<u8>>, NetworkError> {
     if data.first() != Some(&0xfe) {
         return Err(NetworkError::BadPacketId { expected: 0xfe, actual: data.first().copied().unwrap_or(0) });
@@ -763,19 +1061,32 @@ pub fn parse_bedrock_batch(data: &[u8]) -> Result<Vec<Vec<u8>>, NetworkError> {
             actual: data.len(),
         });
     }
-    let (count, used) = decode_varint(&data[offset..])?;
+    let payload = &data[offset..offset + payload_length as usize];
+    let compression = payload.first().copied().unwrap_or(0xff);
+    let uncompressed = match compression {
+        0 => payload[1..].to_vec(),
+        2 => miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&payload[1..], 1024 * 1024)
+            .map_err(|_| NetworkError::RakNet("invalid zlib batch".to_owned()))?,
+        other => {
+            return Err(NetworkError::RakNet(format!(
+                "unsupported Bedrock batch compression {other}"
+            )))
+        }
+    };
+    let mut offset = 0;
+    let (count, used) = decode_varint(&uncompressed[offset..])?;
     offset += used;
     let mut packets = Vec::new();
     for _ in 0..count {
-        let (length, used) = decode_varint(&data[offset..])?;
+        let (length, used) = decode_varint(&uncompressed[offset..])?;
         offset += used;
-        if data.len() < offset + length as usize {
+        if uncompressed.len() < offset + length as usize {
             return Err(NetworkError::TooShort {
                 expected: offset + length as usize,
-                actual: data.len(),
+                actual: uncompressed.len(),
             });
         }
-        packets.push(data[offset..offset + length as usize].to_vec());
+        packets.push(uncompressed[offset..offset + length as usize].to_vec());
         offset += length as usize;
     }
     Ok(packets)
@@ -833,6 +1144,15 @@ mod tests {
         assert_eq!(request[17], 9);
         let connect = connection_request(1, 2, false);
         assert_eq!(connect, vec![0x09, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0]);
+    }
+
+    #[test]
+    fn bedrock_batch_zlib_round_trip() {
+        let packets = vec![vec![0x02, 0xaa], vec![0xfe, 0x01, 0x02]];
+        let batch = bedrock_batch_zlib(&packets);
+        assert_eq!(batch[0], 0xfe);
+        assert_eq!(batch[2], 2); // VarInt length is one byte for this payload.
+        assert_eq!(parse_bedrock_batch(&batch).expect("zlib batch"), packets);
     }
 
     #[test]
@@ -981,6 +1301,123 @@ mod tests {
         let error = java_login(&session).expect_err("encryption must fail");
         assert!(error.contains("encryption"), "{error}");
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn bedrock_reply2_ack_and_login_packet_layout() {
+        let reply = open_connection_reply_2(42, 7, 1400);
+        assert_eq!(reply[0], 0x08);
+        assert_eq!(
+            parse_open_connection_reply_2(&reply).expect("reply 2"),
+            OpenConnectionReply2 { server_guid: 42, cookie: 7, mtu: 1400 }
+        );
+        assert!(parse_open_connection_reply_2(&reply[..28]).is_err());
+
+        let ack = encode_ack(258);
+        assert_eq!(ack, vec![0xc0, 1, 2, 1, 0]);
+        assert_eq!(parse_ack(&ack).expect("ack"), vec![258]);
+
+        let accepted = connection_request_accepted(
+            &IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            19132,
+            5,
+            6,
+        );
+        assert_eq!(parse_connection_request_accepted(&accepted).expect("accepted"), (5, 6));
+
+        let (chain, client) = bedrock_offline_login_fixtures(
+            "Steve",
+            "127.0.0.1:19132",
+            99,
+        );
+        let login = bedrock_login_packet(113, &chain, &client);
+        assert_eq!(&login[..6], &[0x01, 113, 0, 0, 0, 0]);
+        let (payload_len, payload_used) = decode_varint(&login[6..]).expect("payload length");
+        assert_eq!(6 + payload_used + payload_len as usize, login.len());
+        let body_start = 6 + payload_used;
+        let (chain_len, chain_used) = decode_varint(&login[body_start..]).expect("chain length");
+        let chain_start = body_start + chain_used;
+        assert_eq!(&login[chain_start..chain_start + chain_len as usize], chain.as_bytes());
+        let (client_len, client_used) =
+            decode_varint(&login[chain_start + chain_len as usize..]).expect("client length");
+        let client_start = chain_start + chain_len as usize + client_used;
+        assert_eq!(&login[client_start..client_start + client_len as usize], client.as_bytes());
+        assert!(crate::json::parse(&chain).is_ok());
+        assert!(crate::json::parse(&client).is_ok());
+        assert_eq!(parse_bedrock_play_status(&[0x02, 0, 0, 0, 0]).expect("status"), 0);
+        assert_eq!(
+            parse_bedrock_play_status(&[0x02, 0, 0, 0, 1]).expect("status").to_string(),
+            "1"
+        );
+    }
+
+    #[test]
+    fn bedrock_login_handshake_reaches_play_status() {
+        let server = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        server.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let port = server.local_addr().expect("addr").port();
+        let server_id = "MCPE;Bedrock test;137;1.1.5";
+        let peer = thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            let (read, client) = server.recv_from(&mut buffer).expect("ping");
+            assert_eq!(buffer[0], 0x01);
+            let mut pong = vec![0x1cu8];
+            pong.extend_from_slice(&0x1122u64.to_be_bytes());
+            pong.extend_from_slice(&42u64.to_be_bytes());
+            pong.extend_from_slice(&RAKNET_MAGIC);
+            pong.extend_from_slice(&(server_id.len() as u16).to_be_bytes());
+            pong.extend_from_slice(server_id.as_bytes());
+            assert_eq!(read, 33);
+            server.send_to(&pong, client).expect("pong");
+
+            let (read, _) = server.recv_from(&mut buffer).expect("request 1");
+            assert_eq!(buffer[0], 0x05);
+            assert_eq!(read, 1400);
+            server.send_to(&open_connection_reply_1(42, None, 1400), client).expect("reply 1");
+
+            let (read, _) = server.recv_from(&mut buffer).expect("request 2");
+            assert_eq!(buffer[0], 0x07);
+            assert_eq!(&buffer[1..17], &RAKNET_MAGIC);
+            server.send_to(&open_connection_reply_2(42, 0x1234, 1400), client).expect("reply 2");
+
+            let (read, _) = server.recv_from(&mut buffer).expect("ack reply 2");
+            assert_eq!(parse_ack(&buffer[..read]).expect("ack"), vec![0]);
+
+            let (read, _) = server.recv_from(&mut buffer).expect("connection request");
+            let frames = parse_frame_set(&buffer[..read]).expect("request frame");
+            assert_eq!(frames.sequence, 0);
+            let request = &frames.frames[0].body;
+            assert_eq!(request[0], 0x09);
+            let request_time = u64::from_be_bytes(request[1..9].try_into().expect("time"));
+            let accepted = connection_request_accepted(
+                &client.ip(),
+                client.port(),
+                request_time,
+                request_time + 1,
+            );
+            server.send_to(&frame_set(0, &accepted, 3), client).expect("accepted");
+
+            let (read, _) = server.recv_from(&mut buffer).expect("ack accepted");
+            assert_eq!(parse_ack(&buffer[..read]).expect("ack"), vec![0]);
+
+            let (read, _) = server.recv_from(&mut buffer).expect("new incoming");
+            let frames = parse_frame_set(&buffer[..read]).expect("incoming frame");
+            assert_eq!(frames.frames[0].body[0], 0x13);
+            server.send_to(&encode_ack(1), client).expect("ack incoming");
+
+            let (read, _) = server.recv_from(&mut buffer).expect("login batch");
+            let frames = parse_frame_set(&buffer[..read]).expect("login frame");
+            assert_eq!(frames.sequence, 2);
+            let packets = parse_bedrock_batch(&frames.frames[0].body).expect("login packets");
+            assert_eq!(packets.len(), 1);
+            assert_eq!(packets[0][0], 0x01);
+            assert_eq!(&packets[0][1..5], &113u32.to_le_bytes());
+            let status = bedrock_batch(&[vec![0x02, 0, 0, 0, 0]]);
+            server.send_to(&frame_set(3, &status, 3), client).expect("play status");
+        });
+        let session = parse_address(&format!("127.0.0.1:{port}")).expect("session");
+        assert_eq!(probe_bedrock(&session).expect("bedrock login"), server_id);
+        peer.join().expect("bedrock peer");
     }
 
     #[test]

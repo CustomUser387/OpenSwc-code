@@ -280,12 +280,24 @@
   both ABIs, Lua **5/5**, signed APK and assets **1336/1336** byte-identical.
   Strings: arm64 2263/25048 shared (9.0%); armv7 2206/29995 shared (7.4%).
 
+- Completed the Bedrock/RakNet offline handshake in `network.rs`: Reply 2
+  parsing/GUID check, ACK codecs, Connection Request Accepted, New Incoming
+  Connection, protocol-113 Login with clean-room offline chain/client fixtures,
+  zlib batch compression via vendored `miniz_oxide`, and Play Status handling.
+  A scripted local UDP peer exercises the whole exchange. Signed ES384 chains
+  and ECDH/AES-CFB8 encryption are still not implemented and are not faked.
+- Full `tools/build_all.ps1` rerun after the Bedrock handshake change: host
+  tests **62/62**, native libs build, Gradle `assembleDebug` succeeds, exports
+  **10/10** both ABIs, Lua **5/5**, signed APK and assets **1336/1336**
+  byte-identical. Strings: arm64 2260/25048 shared (9.0%); armv7 2210/29995
+  shared (7.4%).
+
 ### Current next actions
 
 1. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (fog, daylight,
    water, dynamic lights) into the custom terrain shader where feasible.
-2. Add encrypted Java sessions, Bedrock login packets, connected control
-   messages and game packet batches.
+2. Add signed Bedrock JWT/ECDH, encrypted Java sessions and gameplay
+   packet batches.
 3. Add Lua-defined widget/window drawing on top of the native menu/HUD.
 4. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
 5. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
