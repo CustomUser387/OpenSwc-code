@@ -936,6 +936,35 @@ fn java_play_session(
                 }
                 set_local_position(generation, position);
             }
+            Some(0x46) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (x, y, z) = jp::parse_spawn_position(&body)?;
+                crate::events::emit(
+                    "world_spawn",
+                    &[
+                        ("x", crate::events::Field::Number(x as f64)),
+                        ("y", crate::events::Field::Number(y as f64)),
+                        ("z", crate::events::Field::Number(z as f64)),
+                    ],
+                );
+            }
+            Some(0x0d) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let difficulty = jp::parse_server_difficulty(&body)?;
+                crate::events::emit(
+                    "server_difficulty",
+                    &[("difficulty", crate::events::Field::Number(difficulty as f64))],
+                );
+            }
+            Some(0x2c) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (flags, fly_speed, fov) = jp::parse_player_abilities(&body)?;
+                crate::events::emit(
+                    "player_abilities",
+                    &[
+                        ("flags", crate::events::Field::Number(flags as f64)),
+                        ("fly_speed", crate::events::Field::Number(fly_speed as f64)),
+                        ("fov", crate::events::Field::Number(fov as f64)),
+                    ],
+                );
+            }
             Some(0x47) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (world_age, time_of_day) = jp::parse_time_update(&body)?;
                 publish(generation, PlayEvent::TimeUpdate { world_age, time_of_day });

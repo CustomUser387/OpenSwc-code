@@ -562,6 +562,30 @@ pub fn parse_time_update(body: &[u8]) -> Result<(i64, i64), String> {
     Ok((cursor.i64()?, cursor.i64()?))
 }
 
+/// Parse `Spawn Position` (0x46). The position is the world spawn point.
+pub fn parse_spawn_position(body: &[u8]) -> Result<(i32, i32, i32), String> {
+    check_id(body, 0x46, "spawn position")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    read_position(&mut cursor)
+}
+
+/// Parse `Server Difficulty` (0x0D).
+pub fn parse_server_difficulty(body: &[u8]) -> Result<u8, String> {
+    check_id(body, 0x0d, "server difficulty")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    cursor.u8()
+}
+
+/// Parse `Player Abilities` (0x2C).
+pub fn parse_player_abilities(body: &[u8]) -> Result<(u8, f32, f32), String> {
+    check_id(body, 0x2c, "player abilities")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let flags = cursor.u8()?;
+    let fly_speed = cursor.f32()?;
+    let fov_modifier = cursor.f32()?;
+    Ok((flags, fly_speed, fov_modifier))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -754,6 +778,24 @@ mod tests {
             parse_player_list(&remove, 340).expect("remove"),
             PlayerListDelta { joined: Vec::new(), left: vec!["07070707070707070707070707070707".to_owned()] }
         );
+    }
+
+    #[test]
+    fn spawn_position_difficulty_and_abilities_decode() {
+        let mut spawn = vec![0x46];
+        put_position(&mut spawn, 12, 64, -9);
+        assert_eq!(parse_spawn_position(&spawn).expect("spawn"), (12, 64, -9));
+
+        let difficulty = vec![0x0d, 2];
+        assert_eq!(parse_server_difficulty(&difficulty).expect("difficulty"), 2);
+
+        let mut abilities = vec![0x2c, 0x05];
+        abilities.extend_from_slice(&0.05f32.to_bits().to_be_bytes());
+        abilities.extend_from_slice(&0.1f32.to_bits().to_be_bytes());
+        let (flags, fly, fov) = parse_player_abilities(&abilities).expect("abilities");
+        assert_eq!(flags, 0x05);
+        assert!((fly - 0.05).abs() < 0.0001);
+        assert!((fov - 0.1).abs() < 0.0001);
     }
 
     #[test]
