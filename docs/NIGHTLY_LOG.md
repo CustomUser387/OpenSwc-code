@@ -437,3 +437,9 @@ ative/src/network.rs queues new PlayEvents for these packets; Respawn updates st
 ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_respawn, held_item_change, player_experience.
 - Docs updated (COVERAGE.md, PARITY.md) to reflect the bounded subset and 89/89 host tests.
 - git remote set to https://github.com/CustomUser387/openSwc.git per user request; push attempted after verification.
+
+## 2026-11-30 - Java 340 entity/meta packets (P6)
+
+- Added Java 340 decoders/tests: Entity Status  x1B, Change Game State  x1E, Entity Head Rotation  x36, Attach Entity  x3D, Set Passengers  x43.
+- Network emits PlayEvent variants and renderer emits entity_status, game_state_change, entity_head_rotation, entity_attach, entity_passengers.
+- Host tests: 91/91 pass. build_all not rerun in this slice yet.
