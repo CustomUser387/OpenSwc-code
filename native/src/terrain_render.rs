@@ -189,7 +189,10 @@ const FACES: [FaceDef; 6] = [
 
 const NEIGHBORS: [[i32; 3]; 6] = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
-fn face_color(block: u16, face: usize) -> [u8; 4] {
+/// Bake stored sky/block light into the vertex colour. The dynamic time and
+/// weather uniforms are still applied by the fragment shader, so changing the
+/// clock does not require re-uploading chunk meshes.
+fn face_color(block: u16, face: usize, sky: u8, block_light: u8) -> [u8; 4] {
     let alpha = if matches!(block, id::WATER | id::FLOWING_WATER) {
         180
     } else if block == id::LEAVES {
@@ -198,18 +201,23 @@ fn face_color(block: u16, face: usize) -> [u8; 4] {
         255
     };
     let shade = match face {
-        0 => 255u8,
-        1 => 150u8,
-        2 | 3 => 210u8,
-        _ => 190u8,
+        0 => 1.0f32,
+        1 => 0.59,
+        2 | 3 => 0.82,
+        _ => 0.75,
     };
-    [shade, shade, shade, alpha]
+    let tint = crate::lighting::Environment::default()
+        .voxel_tint(sky as f32 / 15.0, block_light as f32 / 15.0);
+    let channel = |index: usize| (tint[index] * shade * 255.0).round().clamp(0.0, 255.0) as u8;
+    [channel(0), channel(1), channel(2), alpha]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MaskCell {
     block: u16,
     tex: &'static str,
+    sky: u8,
+    block_light: u8,
 }
 
 fn push_quad(
@@ -238,10 +246,13 @@ fn push_quad(
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
-/// Greedy face meshing over a 16x256x16 block source. Coordinates are chunk-local.
-pub fn mesh_blocks<F>(mut get: F, atlas: &AtlasMap) -> ChunkMeshData
+/// Greedy face meshing over a 16x256x16 block source with stored light levels.
+/// Coordinates are chunk-local; the light callback is sampled on the air side
+/// of every emitted face, matching the voxel-light convention.
+pub fn mesh_blocks_with_light<F, L>(mut get: F, mut light: L, atlas: &AtlasMap) -> ChunkMeshData
 where
     F: FnMut(i32, i32, i32) -> u16,
+    L: FnMut(i32, i32, i32) -> (u8, u8),
 {
     let mut mesh = ChunkMeshData::default();
     // dims: [x,y,z]
@@ -276,13 +287,17 @@ where
                     let show_a = a_vis && !b_solid && !( !a_solid && b == a );
                     let show_b = b_vis && !a_solid && !( !b_solid && a == b );
                     if show_a && !show_b {
-                        let (top, bottom, side) = block_textures(a);
+                        let (top, _bottom, side) = block_textures(a);
                         let tex = match axis { 1 => top, _ => side };
-                        mask[idx] = Some(MaskCell { block: a, tex });
+                        x[axis] = d + 1;
+                        let (sky, block_light) = light(x[0], x[1], x[2]);
+                        mask[idx] = Some(MaskCell { block: a, tex, sky, block_light });
                     } else if show_b && !show_a {
-                        let (top, bottom, side) = block_textures(b);
+                        let (_top, bottom, side) = block_textures(b);
                         let tex = match axis { 1 => bottom, _ => side };
-                        mask[idx] = Some(MaskCell { block: b | 0x8000, tex });
+                        x[axis] = d;
+                        let (sky, block_light) = light(x[0], x[1], x[2]);
+                        mask[idx] = Some(MaskCell { block: b | 0x8000, tex, sky, block_light });
                     }
                 }
             }
@@ -308,10 +323,10 @@ where
 
                     let negative = (cell.block & 0x8000) != 0;
                     let block = cell.block & 0x7FFF;
-                    let face_idx = match (axis, negative) { (0,false)=>(2), (0,true)=>(3), (1,false)=>(0), (1,true)=>(1), (2,false)=>(4), (_,_) => (5) };
+                    let face_idx = match (axis, negative) { (0, false) => 2, (0, true) => 3, (1, false) => 0, (1, true) => 1, (2, false) => 4, (_, _) => 5 };
                     let normal = FACES[face_idx].normal;
                     let uv = atlas.uv(cell.tex);
-                    let color = face_color(block, face_idx);
+                    let color = face_color(block, face_idx, cell.sky, cell.block_light);
 
                     // quad corners in chunk coords
                     let mut p = [0f32; 3];
@@ -382,14 +397,27 @@ where
     mesh
 }
 
+/// Greedy meshing without stored light, used by generated chunks and tests.
+pub fn mesh_blocks<F>(get: F, atlas: &AtlasMap) -> ChunkMeshData
+where
+    F: FnMut(i32, i32, i32) -> u16,
+{
+    mesh_blocks_with_light(get, |_, _, _| (15, 0), atlas)
+}
+
 /// Build a culled face mesh for one mc-rs chunk. Coordinates are chunk-local.
 pub fn mesh_chunk(chunk: &megacraft_worldgen::Chunk, atlas: &AtlasMap) -> ChunkMeshData {
     mesh_blocks(|x, y, z| block_of(chunk.blocks.get(x, y, z)), atlas)
 }
 
-/// Build a culled face mesh for a WorldChunk, including structure/save edits.
+/// Build a culled face mesh for a WorldChunk, including structure/save edits
+/// and stored sky/block light.
 pub fn mesh_world_chunk(chunk: &crate::save::WorldChunk, atlas: &AtlasMap) -> ChunkMeshData {
-    mesh_blocks(|x, y, z| chunk.get_block(x, y, z), atlas)
+    mesh_blocks_with_light(
+        |x, y, z| chunk.get_block(x, y, z),
+        |x, y, z| chunk.light_at(x, y, z),
+        atlas,
+    )
 }
 
 pub fn test_atlas_map() -> AtlasMap {
@@ -418,6 +446,21 @@ mod tests {
         assert_eq!(a.normals.len(), a.vertices.len());
         assert_eq!(a.colors.len() / 4, a.vertices.len() / 3);
         assert_eq!(a.indices.len() % 6, 0);
+    }
+
+    #[test]
+    fn world_chunk_light_is_baked_into_mesh_colours() {
+        let gen = ChunkGenerator::new(403).generate(0, 0);
+        let mut world = crate::save::WorldChunk::from_generated_with_seed(gen, 403);
+        world.sky_light.fill(0);
+        world.block_light.fill(0);
+        let atlas = test_atlas_map();
+        let dark = mesh_world_chunk(&world, &atlas);
+        world.sky_light.fill(15);
+        world.block_light.fill(15);
+        let bright = mesh_world_chunk(&world, &atlas);
+        assert_eq!(dark.vertices, bright.vertices);
+        assert_ne!(dark.colors, bright.colors);
     }
 
     #[test]

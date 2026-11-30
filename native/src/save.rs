@@ -17,6 +17,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use megacraft_worldgen::blocks;
@@ -417,6 +418,16 @@ impl WorldChunk {
             return 0;
         }
         self.states[block_index(x, y, z)]
+    }
+
+    /// Sky and block light at a chunk-local coordinate. Out-of-range columns
+    /// are wrapped by `block_index`; above/below the world is full sky.
+    pub fn light_at(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
+        if !(0..WORLD_HEIGHT as i32).contains(&y) {
+            return (15, 0);
+        }
+        let index = block_index(x, y, z);
+        (self.sky_light[index], self.block_light[index])
     }
 
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: u16) {
@@ -831,6 +842,8 @@ impl WorldMetadata {
         data.insert("generatorVersion".to_owned(), Json::Number(16.0));
         data.insert("MegaCraftPalette".to_owned(), Json::String("numeric-1.12.2".to_owned()));
         data.insert("LastPlayed".to_owned(), Json::Number(now_seconds() as f64));
+        data.insert("time".to_owned(), Json::Number(1_000.0));
+        data.insert("raining".to_owned(), Json::Bool(false));
         data.insert("spawn".to_owned(), Json::Object(spawn));
         Self { data: Json::Object(data) }
     }
@@ -895,6 +908,32 @@ pub fn metadata() -> &'static std::sync::Mutex<WorldMetadata> {
 }
 
 static ACTIVE_WORLD: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+/// Absolute world tick shared by Lua, the renderer and `level.json`.
+static WORLD_TIME: AtomicI64 = AtomicI64::new(1_000);
+static RAINING: AtomicBool = AtomicBool::new(false);
+
+pub fn world_time() -> i64 {
+    WORLD_TIME.load(Ordering::Relaxed)
+}
+
+/// Set the absolute tick, matching `Level:setTime` modulo the day length.
+pub fn set_world_time(value: i64) {
+    WORLD_TIME.store(value.rem_euclid(crate::lighting::DAY_LENGTH), Ordering::Relaxed);
+}
+
+/// Advance the world clock; the renderer calls this once per rendered tick.
+pub fn advance_world_time(delta: i64) {
+    let next = world_time() + delta;
+    set_world_time(next);
+}
+
+pub fn is_raining() -> bool {
+    RAINING.load(Ordering::Relaxed)
+}
+
+pub fn set_raining(value: bool) {
+    RAINING.store(value, Ordering::Relaxed);
+}
 
 fn active_slot() -> &'static std::sync::Mutex<Option<String>> {
     ACTIVE_WORLD.get_or_init(|| std::sync::Mutex::new(None))
@@ -937,12 +976,14 @@ pub fn save_world(world_dir: impl AsRef<Path>) -> Result<(), SaveError> {
     region.write_chunk(snapshot.x, snapshot.z, &snapshot.to_nbt())?;
     region.flush()?;
 
-    let meta = {
+    let mut meta = {
         let data = metadata()
             .lock()
             .map_err(|_| SaveError::Format("metadata lock poisoned".to_owned()))?;
         data.clone()
     };
+    meta.set("time", Json::Number(world_time() as f64));
+    meta.set("raining", Json::Bool(is_raining()));
     meta.save(level_path(dir))?;
 
     let mut player = WorldMetadata::read_or_new(player_path(dir), "player", 0);
@@ -960,6 +1001,12 @@ pub fn load_world(
 ) -> Result<(), SaveError> {
     let dir = world_dir.as_ref();
     let meta = WorldMetadata::read_or_new(level_path(dir), fallback_name, fallback_seed);
+    if let Some(time) = meta.get("time").and_then(Json::as_f64) {
+        set_world_time(time as i64);
+    }
+    if let Some(crate::json::Json::Bool(raining)) = meta.get("raining") {
+        set_raining(*raining);
+    }
     let seed = meta.get("seed").and_then(Json::as_f64).unwrap_or(fallback_seed as f64) as i64;
     let chunk = load_or_generate_chunk(dir, seed, 0, 0)?;
 
@@ -1014,6 +1061,26 @@ mod tests {
         let again = load_or_generate_chunk(&dir, 403, 0, 0).expect("reload");
         assert_eq!(again.states, chunk.states);
         assert!(region_path(&dir, 0, 0).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn world_clock_wraps_and_metadata_keeps_weather() {
+        set_world_time(crate::lighting::DAY_LENGTH - 1);
+        advance_world_time(2);
+        assert_eq!(world_time(), 1);
+        set_raining(true);
+
+        let dir = std::env::temp_dir().join(format!("megacraft-clock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut meta = WorldMetadata::new("clock-world", 403);
+        meta.set("time", Json::Number(world_time() as f64));
+        meta.set("raining", Json::Bool(is_raining()));
+        meta.save(level_path(&dir)).expect("save metadata");
+        let loaded = WorldMetadata::read(level_path(&dir)).expect("load metadata");
+        assert_eq!(loaded.get("time").and_then(Json::as_f64), Some(1.0));
+        assert!(matches!(loaded.get("raining"), Some(Json::Bool(true))));
+        set_raining(false);
         let _ = fs::remove_dir_all(&dir);
     }
 

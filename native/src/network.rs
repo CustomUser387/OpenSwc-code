@@ -7,11 +7,12 @@
 //! P3 in `docs/ENGINE_PLAN.md`: they are pure functions, so they are tested on
 //! the host before any Android socket is opened.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -81,8 +82,8 @@ pub fn clear_target() {
 }
 
 /// Connection state of the server selected by `g.worlds.enter`. Sockets are
-/// owned by a worker thread; only this small snapshot crosses back to the
-/// renderer thread, which emits Lua events so the VM is never touched off-thread.
+/// owned by a worker thread; only small snapshots cross back to the renderer
+/// thread, which emits Lua events so the VM is never touched off-thread.
 #[allow(dead_code)] // `Idle` is the logical state when `session_info()` is None.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionPhase {
@@ -102,20 +103,69 @@ pub struct SessionInfo {
     pub error: String,
 }
 
+/// One thread-safe notification from the live network worker. `renderer::pump_network`
+/// drains these on the Lua-owning thread and maps each one to a recovered event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayEvent {
+    Status(SessionInfo),
+    Chat {
+        sender: String,
+        message: String,
+    },
+    LocalPlayer {
+        entity_id: i64,
+    },
+    PlayerJoin {
+        name: String,
+        entity_id: i64,
+    },
+    PlayerLeave {
+        name: String,
+    },
+    Disconnect {
+        reason: String,
+    },
+}
+
+impl PlayEvent {
+    fn status(info: &SessionInfo) -> Self {
+        Self::Status(info.clone())
+    }
+}
+
+#[derive(Debug, Clone)]
+enum OutboundMessage {
+    Chat(String),
+}
+
+#[derive(Default)]
+struct PlayerState {
+    entity_id: Option<i64>,
+    players: BTreeMap<String, i64>,
+}
+
 struct SessionSlot {
     generation: u64,
     info: SessionInfo,
-    pending: bool,
 }
 
 static SESSION: Mutex<Option<SessionSlot>> = Mutex::new(None);
+static EVENTS: Mutex<VecDeque<PlayEvent>> = Mutex::new(VecDeque::new());
+static OUTBOUND: Mutex<Option<Sender<OutboundMessage>>> = Mutex::new(None);
+static PLAYERS: Mutex<PlayerState> = Mutex::new(PlayerState {
+    entity_id: None,
+    players: BTreeMap::new(),
+});
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+pub static NETWORK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Begin a non-blocking probe of the selected server. The worker performs the
-/// real UDP/TCP I/O with short timeouts and publishes one snapshot on completion.
+/// Begin a non-blocking login followed by a live play session. The worker owns
+/// the TCP/UDP socket until the session is cleared; chat and state changes are
+/// queued for the renderer instead of touching Lua off-thread.
 pub fn start_session(session: &NetworkSession) {
     clear_session();
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = GENERATION.load(Ordering::SeqCst);
     let info = SessionInfo {
         host: session.host.clone(),
         port: session.port,
@@ -124,20 +174,36 @@ pub fn start_session(session: &NetworkSession) {
         latency_ms: 0,
         error: String::new(),
     };
+    let (sender, receiver) = mpsc::channel();
     if let Ok(mut slot) = SESSION.lock() {
-        *slot = Some(SessionSlot { generation, info, pending: false });
+        *slot = Some(SessionSlot { generation, info: info.clone() });
     }
+    if let Ok(mut outbound) = OUTBOUND.lock() {
+        *outbound = Some(sender);
+    }
+    if let Ok(mut players) = PLAYERS.lock() {
+        *players = PlayerState::default();
+    }
+    publish(generation, PlayEvent::status(&info));
 
     let worker = session.clone();
     std::thread::spawn(move || {
-        let result = probe(&worker);
-        if let Ok(mut guard) = SESSION.lock() {
-            if let Some(slot) = guard.as_mut() {
-                if slot.generation == generation {
-                    slot.info = result;
-                    slot.pending = true;
-                }
-            }
+        let result = if worker.java {
+            java_play_session(&worker, generation, receiver)
+        } else {
+            bedrock_play_session(&worker, generation, receiver)
+        };
+        if let Err(error) = result {
+            let failed = SessionInfo {
+                host: worker.host.clone(),
+                port: worker.port,
+                phase: SessionPhase::Failed,
+                server_id: String::new(),
+                latency_ms: 0,
+                error: error.clone(),
+            };
+            publish(generation, PlayEvent::status(&failed));
+            publish(generation, PlayEvent::Disconnect { reason: error });
         }
     });
 }
@@ -147,51 +213,94 @@ pub fn clear_session() {
     if let Ok(mut slot) = SESSION.lock() {
         *slot = None;
     }
+    if let Ok(mut outbound) = OUTBOUND.lock() {
+        *outbound = None;
+    }
+    if let Ok(mut events) = EVENTS.lock() {
+        events.clear();
+    }
+    if let Ok(mut players) = PLAYERS.lock() {
+        *players = PlayerState::default();
+    }
 }
 
 pub fn session_info() -> Option<SessionInfo> {
     SESSION.lock().ok()?.as_ref().map(|slot| slot.info.clone())
 }
 
-/// Take one completed snapshot, if any. Called from the render loop so events
-/// run on the thread that owns the Lua VM.
-pub fn session_pump() -> Option<SessionInfo> {
-    let mut guard = SESSION.lock().ok()?;
-    let slot = guard.as_mut()?;
-    if !slot.pending {
-        return None;
-    }
-    slot.pending = false;
-    Some(slot.info.clone())
+/// Drain all queued worker notifications. Called from the render loop so Lua
+/// listeners run on the thread that owns the VM.
+pub fn drain_events() -> Vec<PlayEvent> {
+    EVENTS
+        .lock()
+        .map(|mut events| events.drain(..).collect())
+        .unwrap_or_default()
 }
 
-fn probe(session: &NetworkSession) -> SessionInfo {
-    let mut info = SessionInfo {
-        host: session.host.clone(),
-        port: session.port,
-        phase: SessionPhase::Connecting,
-        server_id: String::new(),
-        latency_ms: 0,
-        error: String::new(),
-    };
-    let started = Instant::now();
-    let result = if session.java {
-        java_login(session).map(|login| login.username)
-    } else {
-        probe_bedrock(session)
-    };
-    info.latency_ms = started.elapsed().as_millis() as u64;
-    match result {
-        Ok(server_id) => {
-            info.phase = SessionPhase::Online;
-            info.server_id = server_id;
-        }
-        Err(error) => {
-            info.phase = SessionPhase::Failed;
-            info.error = error;
+fn publish(generation: u64, event: PlayEvent) {
+    let current = SESSION.lock().ok().and_then(|guard| {
+        guard.as_ref().filter(|slot| slot.generation == generation).map(|slot| slot.info.clone())
+    });
+    if current.is_none() {
+        return;
+    }
+    if let PlayEvent::Status(ref next) = event {
+        if let Ok(mut guard) = SESSION.lock() {
+            if let Some(slot) = guard.as_mut().filter(|slot| slot.generation == generation) {
+                slot.info = next.clone();
+            }
         }
     }
-    info
+    if let Ok(mut events) = EVENTS.lock() {
+        events.push_back(event);
+    }
+}
+
+/// Queue an outbound chat line for the live session. Returns `false` when no
+/// live worker owns the channel (local worlds and offline play).
+pub fn send_chat(text: &str) -> bool {
+    let sender = OUTBOUND.lock().ok().and_then(|guard| guard.clone());
+    let Some(sender) = sender else { return false };
+    if text.is_empty() {
+        return false;
+    }
+    sender.send(OutboundMessage::Chat(text.to_owned())).is_ok()
+}
+
+pub fn entity_id() -> Option<i64> {
+    PLAYERS.lock().ok()?.entity_id
+}
+
+pub fn online_players() -> Vec<(String, i64)> {
+    PLAYERS
+        .lock()
+        .ok()
+        .map(|players| players.players.iter().map(|(name, id)| (name.clone(), *id)).collect())
+        .unwrap_or_default()
+}
+
+fn set_entity_id(generation: u64, id: i64) {
+    publish(generation, PlayEvent::LocalPlayer { entity_id: id });
+    if let Ok(mut players) = PLAYERS.lock() {
+        players.entity_id = Some(id);
+    }
+}
+
+fn add_player(generation: u64, name: &str, id: i64) {
+    let mut is_new = false;
+    if let Ok(mut players) = PLAYERS.lock() {
+        is_new = players.players.insert(name.to_owned(), id).is_none();
+    }
+    if is_new && !name.is_empty() {
+        publish(generation, PlayEvent::PlayerJoin { name: name.to_owned(), entity_id: id });
+    }
+}
+
+fn remove_player(generation: u64, name: &str) {
+    let removed = PLAYERS.lock().ok().and_then(|mut players| players.players.remove(name));
+    if removed.is_some() {
+        publish(generation, PlayEvent::PlayerLeave { name: name.to_owned() });
+    }
 }
 
 fn resolve(session: &NetworkSession) -> Result<SocketAddr, String> {
@@ -202,7 +311,16 @@ fn resolve(session: &NetworkSession) -> Result<SocketAddr, String> {
         .ok_or_else(|| "address did not resolve".to_owned())
 }
 
-fn probe_bedrock(session: &NetworkSession) -> Result<String, String> {
+struct BedrockConnection {
+    socket: UdpSocket,
+    peer: SocketAddr,
+    server_id: String,
+}
+
+/// Complete the offline RakNet/Bedrock handshake and return the socket so the
+/// play loop can keep using it. Signed chains and encryption are still not
+/// implemented; this route is for clean-room/offline peers only.
+fn bedrock_connect(session: &NetworkSession) -> Result<BedrockConnection, String> {
     let target = resolve(session)?;
     let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     socket.set_read_timeout(Some(Duration::from_secs(2))).ok();
@@ -301,13 +419,221 @@ fn probe_bedrock(session: &NetworkSession) -> Result<String, String> {
                     continue;
                 }
                 return match parse_bedrock_play_status(&packet).map_err(|e| e.to_string())? {
-                    0 => Ok(pong.server_id),
+                    0 => Ok(BedrockConnection { socket, peer: from, server_id: pong.server_id }),
                     status => Err(format!("Bedrock login rejected with play status {status}")),
                 };
             }
         }
     }
     Err("Bedrock login ended before Play Status".to_owned())
+}
+
+fn probe_bedrock(session: &NetworkSession) -> Result<String, String> {
+    bedrock_connect(session).map(|connection| connection.server_id)
+}
+
+fn is_current(generation: u64) -> bool {
+    SESSION
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().filter(|slot| slot.generation == generation).map(|_| ()))
+        .is_some()
+}
+
+/// Java serverbound Chat (0x01 on 1.12.2). The message is deliberately not
+/// echoed locally here: `chat::send` already printed it after the event gate.
+fn java_chat_packet(text: &str) -> Vec<u8> {
+    let mut body = vec![0x01];
+    body.extend_from_slice(&encode_java_string(text));
+    java_packet(&body)
+}
+
+/// Bedrock Text (0x09) inside a compressed batch. Type 0 means a normal chat
+/// message; no command prefix handling is added here because the Lua command
+/// bus already consumes `/` messages before they reach this function.
+fn bedrock_text_packet(sender: &str, message: &str) -> Vec<u8> {
+    let mut out = vec![0x09, 0x00];
+    out.extend_from_slice(&encode_java_string(sender));
+    out.extend_from_slice(&encode_java_string(message));
+    out
+}
+
+/// Read one length-prefixed packet, treating a short read timeout as "no packet
+/// yet" rather than an error so outbound chat can be pumped every 100 ms.
+fn read_java_packet_timeout(stream: &mut TcpStream) -> Result<Option<Vec<u8>>, String> {
+    let mut length = 0u32;
+    for index in 0..5 {
+        let mut byte = [0u8; 1];
+        match stream.read_exact(&mut byte) {
+            Ok(()) => {}
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+        length |= ((byte[0] & 0x7f) as u32) << (7 * index);
+        if byte[0] & 0x80 == 0 {
+            break;
+        }
+        if index == 4 {
+            return Err("invalid VarInt length".to_owned());
+        }
+    }
+    let mut body = vec![0u8; length as usize];
+    match stream.read_exact(&mut body) {
+        Ok(()) => Ok(Some(body)),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+            Ok(None)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Keep the Java TCP socket alive after Login Success, translating inbound
+/// chat/player-list/disconnect packets into queued Lua events and writing chat
+/// lines from `g.chat.send` back to the server.
+fn java_play_session(
+    session: &NetworkSession,
+    generation: u64,
+    receiver: Receiver<OutboundMessage>,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let (mut stream, login, join) = java_login_stream(session)?;
+    stream.set_read_timeout(Some(Duration::from_millis(100))).ok();
+    stream.set_write_timeout(Some(Duration::from_millis(100))).ok();
+    let online = SessionInfo {
+        host: session.host.clone(),
+        port: session.port,
+        phase: SessionPhase::Online,
+        server_id: login.username.clone(),
+        latency_ms: started.elapsed().as_millis() as u64,
+        error: String::new(),
+    };
+    publish(generation, PlayEvent::status(&online));
+    set_entity_id(generation, join.entity_id as i64);
+
+    loop {
+        if !is_current(generation) {
+            return Ok(());
+        }
+        loop {
+            match receiver.try_recv() {
+                Ok(OutboundMessage::Chat(text)) => {
+                    stream.write_all(&java_chat_packet(&text)).map_err(|e| e.to_string())?;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        let Some(body) = read_java_packet_timeout(&mut stream)? else { continue };
+        match body.first().copied() {
+            Some(0x0f) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let message = parse_java_chat(&body, session.protocol)?;
+                publish(generation, PlayEvent::Chat { sender: String::new(), message });
+            }
+            Some(0x02) if session.protocol != JAVA_PROTOCOL_1_12_2 => {
+                let message = parse_java_chat(&body, session.protocol)?;
+                publish(generation, PlayEvent::Chat { sender: String::new(), message });
+            }
+            Some(0x1a) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                return Err(format!("Java server disconnected: {}", parse_java_disconnect(&body)?));
+            }
+            Some(0x30) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let delta = parse_java_player_list(&body, session.protocol)?;
+                for name in delta.joined {
+                    add_player(generation, &name, 0);
+                }
+                for name in delta.left {
+                    remove_player(generation, &name);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Keep the RakNet socket alive after Play Status. ACKs are sent for received
+/// datagrams; chat is batched with the same zlib layout used during login.
+fn bedrock_play_session(
+    session: &NetworkSession,
+    generation: u64,
+    receiver: Receiver<OutboundMessage>,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let mut connection = bedrock_connect(session)?;
+    connection.socket.set_read_timeout(Some(Duration::from_millis(100))).ok();
+    let online = SessionInfo {
+        host: session.host.clone(),
+        port: session.port,
+        phase: SessionPhase::Online,
+        server_id: connection.server_id.clone(),
+        latency_ms: started.elapsed().as_millis() as u64,
+        error: String::new(),
+    };
+    publish(generation, PlayEvent::status(&online));
+    let mut sequence = 3u32;
+    let mut buffer = [0u8; 8192];
+
+    loop {
+        if !is_current(generation) {
+            return Ok(());
+        }
+        loop {
+            match receiver.try_recv() {
+                Ok(OutboundMessage::Chat(text)) => {
+                    let packet = bedrock_text_packet(&session.username, &text);
+                    let batch = bedrock_batch_zlib(&[packet]);
+                    connection
+                        .socket
+                        .send_to(&frame_set(sequence, &batch, 3), connection.peer)
+                        .map_err(|e| e.to_string())?;
+                    sequence += 1;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        let (read, _) = match connection.socket.recv_from(&mut buffer) {
+            Ok(value) => value,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if matches!(buffer.first(), Some(0xc0 | 0xc8)) {
+            continue;
+        }
+        let frames = match parse_frame_set(&buffer[..read]) {
+            Ok(frames) => frames,
+            Err(_) => continue,
+        };
+        connection
+            .socket
+            .send_to(&encode_ack(frames.sequence), connection.peer)
+            .map_err(|e| e.to_string())?;
+        for frame in &frames.frames {
+            let packets = match parse_bedrock_batch(&frame.body) {
+                Ok(packets) => packets,
+                Err(_) => continue,
+            };
+            for packet in &packets {
+                match packet.first().copied() {
+                    Some(0x02) => {
+                        if parse_bedrock_play_status(packet).map_err(|e| e.to_string())? != 0 {
+                            return Err("Bedrock server rejected the live session".to_owned());
+                        }
+                    }
+                    Some(0x03) => {
+                        let entity_id = parse_bedrock_start_game(packet)?;
+                        set_entity_id(generation, entity_id);
+                    }
+                    Some(0x09) => {
+                        let (sender, message) = parse_bedrock_text(packet)?;
+                        publish(generation, PlayEvent::Chat { sender, message });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 #[allow(dead_code)] // retained for the server-list status query path
@@ -333,6 +659,72 @@ fn java_status_probe(session: &NetworkSession) -> Result<String, String> {
 pub struct JavaLogin {
     pub username: String,
     pub uuid: String,
+}
+
+/// Minimal fields decoded from Java `Join Game`: enough to give Lua mods a real
+/// local entity id and dimension without modelling every play packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JavaJoin {
+    pub entity_id: i32,
+    pub gamemode: u8,
+    pub dimension: i32,
+    pub level_type: String,
+}
+
+struct Cursor<'a> {
+    data: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, offset: 0 }
+    }
+
+    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+        if self.data.len() < self.offset + count {
+            return Err("packet body is shorter than expected".to_owned());
+        }
+        let slice = &self.data[self.offset..self.offset + count];
+        self.offset += count;
+        Ok(slice)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn i8(&mut self) -> Result<i8, String> {
+        Ok(self.u8()? as i8)
+    }
+
+    fn i32(&mut self) -> Result<i32, String> {
+        Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4 bytes")))
+    }
+
+    fn i64(&mut self) -> Result<i64, String> {
+        Ok(i64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes")))
+    }
+
+    fn varint(&mut self) -> Result<i32, String> {
+        let start = self.offset;
+        while self.offset < self.data.len() && self.data[self.offset] & 0x80 != 0 {
+            self.offset += 1;
+        }
+        if self.offset >= self.data.len() {
+            return Err("unterminated VarInt".to_owned());
+        }
+        self.offset += 1;
+        let (value, used) = decode_varint(&self.data[start..]).map_err(|e| e.to_string())?;
+        self.offset = start + used;
+        Ok(value)
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        let length = self.varint()?.max(0) as usize;
+        let bytes = self.take(length)?;
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|e| e.to_string())
+    }
 }
 
 /// Extract a Chat JSON `text` field without depending on a full chat parser.
@@ -364,19 +756,99 @@ pub fn parse_java_login_success(body: &[u8]) -> Result<JavaLogin, String> {
     Ok(JavaLogin { username, uuid })
 }
 
-/// Parse Java `Disconnect` during login (0x00).
+/// Parse Java `Disconnect` during login (0x00) or play (0x1A on 1.12.2).
 pub fn parse_java_disconnect(body: &[u8]) -> Result<String, String> {
-    if body.first() != Some(&0x00) {
-        return Err("unexpected login disconnect packet".to_owned());
-    }
     let text = std::str::from_utf8(&body[1..]).map_err(|e| e.to_string())?;
     Ok(json_text_field(text).unwrap_or_else(|| text.to_owned()))
 }
 
-/// Open a Java TCP session, send handshake/login start and wait for Join Game.
-/// Servers that request encryption are reported clearly: implementing the
-/// full ECDH/AES-CFB8 switch is tracked separately and is not faked here.
-pub fn java_login(session: &NetworkSession) -> Result<JavaLogin, String> {
+/// Parse Java `Chat Message` (0x0F on 1.12.2). The trailing position byte is
+/// ignored; mods receive only the rendered text via `chat_receive`.
+pub fn parse_java_chat(body: &[u8], protocol: i32) -> Result<String, String> {
+    let expected = if protocol == JAVA_PROTOCOL_1_12_2 { 0x0f } else { 0x02 };
+    if body.first() != Some(&expected) {
+        return Err("unexpected chat packet".to_owned());
+    }
+    let mut cursor = Cursor::new(&body[1..]);
+    let text = cursor.string()?;
+    Ok(json_text_field(&text).unwrap_or(text))
+}
+
+/// Parse Java `Join Game`, keeping the local entity id, mode and dimension.
+pub fn parse_java_join_game(body: &[u8], protocol: i32) -> Result<JavaJoin, String> {
+    let expected = if protocol == JAVA_PROTOCOL_1_12_2 { 0x23 } else { 0x01 };
+    if body.first() != Some(&expected) {
+        return Err("unexpected join game packet".to_owned());
+    }
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.i32()?;
+    let gamemode = cursor.u8()?;
+    let dimension = if protocol == JAVA_PROTOCOL_1_12_2 { cursor.i32()? } else { cursor.i8()? as i32 };
+    let _difficulty = cursor.u8()?;
+    if protocol == JAVA_PROTOCOL_1_12_2 {
+        let _max_players = cursor.u8()?;
+    }
+    let level_type = cursor.string()?;
+    Ok(JavaJoin { entity_id, gamemode, dimension, level_type })
+}
+
+/// Add/remove actions decoded from Java `Player List Item` (0x30 on 1.12.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerListDelta {
+    pub joined: Vec<String>,
+    pub left: Vec<String>,
+}
+
+/// Parse the add/remove actions of Java `Player List Item` (0x30 on 1.12.2).
+/// Only the UUID/display name is needed for `Server:getOnlinePlayers()`; the
+/// remaining skin/gamemode/ping fields are intentionally skipped.
+pub fn parse_java_player_list(body: &[u8], protocol: i32) -> Result<PlayerListDelta, String> {
+    let expected = if protocol == JAVA_PROTOCOL_1_12_2 { 0x30 } else { 0x38 };
+    if body.first() != Some(&expected) {
+        return Err("unexpected player list packet".to_owned());
+    }
+    let mut cursor = Cursor::new(&body[1..]);
+    let action = cursor.varint()?;
+    let count = cursor.varint()?.max(0) as usize;
+    let mut delta = PlayerListDelta::default();
+    for _ in 0..count {
+        let uuid = cursor.string()?;
+        if action == 0 {
+            delta.joined.push(cursor.string()?);
+        } else {
+            delta.left.push(uuid);
+        }
+    }
+    Ok(delta)
+}
+
+/// Bedrock Start Game (0x03). The local entity id is the first VarInt; the
+/// remaining world/gamemode fields are not needed by the recovered Lua API.
+pub fn parse_bedrock_start_game(body: &[u8]) -> Result<i64, String> {
+    if body.first() != Some(&0x03) {
+        return Err("unexpected start game packet".to_owned());
+    }
+    let mut cursor = Cursor::new(&body[1..]);
+    Ok(cursor.varint()? as i64)
+}
+
+/// Bedrock Text (0x09) inside a batch. Type 0 is chat, 1 is a command output,
+/// 2 is a popup and 3 is a whisper; all four still carry sender + message strings.
+pub fn parse_bedrock_text(body: &[u8]) -> Result<(String, String), String> {
+    if body.first() != Some(&0x09) {
+        return Err("unexpected text packet".to_owned());
+    }
+    let mut cursor = Cursor::new(&body[1..]);
+    let _kind = cursor.u8()?;
+    Ok((cursor.string()?, cursor.string()?))
+}
+
+/// Open a Java TCP session, send handshake/login start and read through Join
+/// Game. Servers requesting encryption fail clearly; the ECDH/AES-CFB8 switch
+/// is tracked separately and is never faked here.
+pub fn java_login_stream(
+    session: &NetworkSession,
+) -> Result<(TcpStream, JavaLogin, JavaJoin), String> {
     let target = resolve(session)?;
     supported_java_protocol(session.protocol).map_err(|e| e.to_string())?;
     let mut stream = TcpStream::connect_timeout(&target, Duration::from_secs(2))
@@ -401,11 +873,19 @@ pub fn java_login(session: &NetworkSession) -> Result<JavaLogin, String> {
             }
             Some(0x02) => login = Some(parse_java_login_success(&body)?),
             Some(0x03) => continue, // Set Compression; length prefixes stay VarInt.
-            Some(id) if id == join_id && login.is_some() => return Ok(login.expect("login")),
+            Some(id) if id == join_id && login.is_some() => {
+                let join = parse_java_join_game(&body, session.protocol)?;
+                return Ok((stream, login.expect("login"), join));
+            }
             _ => continue,
         }
     }
     Err("Java login ended before Join Game".to_owned())
+}
+
+/// Compatibility wrapper used by the handshake probes and host tests.
+pub fn java_login(session: &NetworkSession) -> Result<JavaLogin, String> {
+    java_login_stream(session).map(|(_, login, _)| login)
 }
 
 fn read_java_packet(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
@@ -1273,7 +1753,11 @@ mod tests {
             let mut success = vec![0x02];
             success.extend_from_slice(br#"{"uuid":"abc","name":"Steve"}"#);
             stream.write_all(&java_packet(&success)).expect("success write");
-            stream.write_all(&java_packet(&[0x23])).expect("join write");
+            // Join Game: entity id 42, survival, overworld, normal, 20 slots, "flat".
+            let join = [
+                0x23, 0, 0, 0, 42, 0, 0, 0, 0, 0, 2, 20, 4, b'f', b'l', b'a', b't',
+            ];
+            stream.write_all(&java_packet(&join)).expect("join write");
         });
         let mut session = parse_address(&format!("127.0.0.1:{port}")).expect("session");
         session.java = true;
@@ -1375,7 +1859,7 @@ mod tests {
             assert_eq!(read, 1400);
             server.send_to(&open_connection_reply_1(42, None, 1400), client).expect("reply 1");
 
-            let (read, _) = server.recv_from(&mut buffer).expect("request 2");
+            let (_, _) = server.recv_from(&mut buffer).expect("request 2");
             assert_eq!(buffer[0], 0x07);
             assert_eq!(&buffer[1..17], &RAKNET_MAGIC);
             server.send_to(&open_connection_reply_2(42, 0x1234, 1400), client).expect("reply 2");
@@ -1421,27 +1905,86 @@ mod tests {
     }
 
     #[test]
-    fn session_snapshot_delivers_only_one_pending_event() {
-        static LOCK: Mutex<()> = Mutex::new(());
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_session();
-        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        let expected = SessionInfo {
-            host: "mc.example.net".to_owned(),
-            port: 25565,
-            phase: SessionPhase::Online,
-            server_id: "MegaCraft".to_owned(),
-            latency_ms: 12,
-            error: String::new(),
-        };
-        *SESSION.lock().unwrap() = Some(SessionSlot {
-            generation,
-            info: expected.clone(),
-            pending: true,
+    fn play_codecs_decode_join_chat_and_player_list() {
+        let join = [
+            0x23, 0, 0, 0, 42, 1, 0, 0, 0, 0, 2, 20, 4, b'f', b'l', b'a', b't',
+        ];
+        let decoded = parse_java_join_game(&join, JAVA_PROTOCOL_1_12_2).expect("join");
+        assert_eq!(decoded.entity_id, 42);
+        assert_eq!(decoded.gamemode, 1);
+        assert_eq!(decoded.level_type, "flat");
+
+        let mut chat = vec![0x0f];
+        chat.extend_from_slice(&encode_java_string("{\"text\":\"<Bob> hi\"}"));
+        chat.push(0);
+        assert_eq!(parse_java_chat(&chat, JAVA_PROTOCOL_1_12_2).expect("chat"), "<Bob> hi");
+
+        let mut list = vec![0x30, 0, 1];
+        list.extend_from_slice(&encode_java_string("uuid-bob"));
+        list.extend_from_slice(&encode_java_string("Bob"));
+        assert_eq!(
+            parse_java_player_list(&list, JAVA_PROTOCOL_1_12_2).expect("list"),
+            PlayerListDelta { joined: vec!["Bob".to_owned()], left: Vec::new() }
+        );
+
+        let start = [0x03, 7, 0, 0, 0, 0];
+        assert_eq!(parse_bedrock_start_game(&start).expect("start game"), 7);
+        let text = bedrock_text_packet("Bob", "hi");
+        assert_eq!(parse_bedrock_text(&text).expect("text"), ("Bob".to_owned(), "hi".to_owned()));
+    }
+
+    #[test]
+    fn live_java_session_bridges_chat_and_join_state() {
+        let _guard = NETWORK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+            let _ = read_java_packet(&mut stream).expect("handshake");
+            let _ = read_java_packet(&mut stream).expect("login start");
+            let mut success = vec![0x02];
+            success.extend_from_slice(br#"{"uuid":"abc","name":"Steve"}"#);
+            stream.write_all(&java_packet(&success)).expect("success");
+            let join = [
+                0x23, 0, 0, 0, 42, 0, 0, 0, 0, 0, 2, 20, 4, b'f', b'l', b'a', b't',
+            ];
+            stream.write_all(&java_packet(&join)).expect("join");
+            let outbound = read_java_packet(&mut stream).expect("outbound chat");
+            assert_eq!(outbound[0], 0x01);
+            assert_eq!(&outbound[2..], b"hello");
+            let mut chat = vec![0x0f];
+            chat.extend_from_slice(&encode_java_string("{\"text\":\"<Bob> hi\"}"));
+            chat.push(0);
+            stream.write_all(&java_packet(&chat)).expect("inbound chat");
+            thread::sleep(Duration::from_millis(300));
         });
-        assert_eq!(session_info(), Some(expected.clone()));
-        assert_eq!(session_pump(), Some(expected));
-        assert_eq!(session_pump(), None);
+
+        let mut session = parse_address(&format!("127.0.0.1:{port}")).expect("session");
+        session.java = true;
+        session.protocol = JAVA_PROTOCOL_1_12_2;
+        start_session(&session);
+        assert!(session_info().expect("connecting").phase == SessionPhase::Connecting);
+        let mut events = Vec::new();
+        for _ in 0..80 {
+            events.extend(drain_events());
+            if send_chat("hello") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..80 {
+            events.extend(drain_events());
+            if events.iter().any(|event| matches!(event, PlayEvent::Chat { .. })) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        events.extend(drain_events());
         clear_session();
+        server.join().expect("server thread");
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::Status(info) if info.phase == SessionPhase::Online)));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::LocalPlayer { entity_id: 42 })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::Chat { message, .. } if message == "<Bob> hi")));
     }
 }

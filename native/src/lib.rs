@@ -58,6 +58,12 @@ extern "C" {
         saved_state_size: usize,
     );
     fn megacraft_set_engine_main(callback: Option<unsafe extern "C" fn() -> c_int>);
+    fn megacraft_jstring_utf8(
+        env: JNIEnv,
+        value: JString,
+        out: *mut std::ffi::c_char,
+        capacity: usize,
+    ) -> usize;
 }
 
 #[cfg(target_os = "android")]
@@ -208,6 +214,21 @@ pub extern "C" fn Java_com_lituty_megacraftpe_MainActivity_nativeOnTextChanged(
     _text: JString,
     _action: jint,
 ) {
+    #[cfg(target_os = "android")]
+    {
+        let mut buffer = [0u8; 256];
+        let length = unsafe {
+            megacraft_jstring_utf8(
+                _env,
+                _text,
+                buffer.as_mut_ptr() as *mut std::ffi::c_char,
+                buffer.len(),
+            )
+        };
+        if length > 0 {
+            crate::ui::set_text_input(&String::from_utf8_lossy(&buffer[..length]));
+        }
+    }
 }
 
 /// Internal diagnostic: returns -1 when no back event was received.

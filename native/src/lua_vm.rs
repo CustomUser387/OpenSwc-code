@@ -211,6 +211,7 @@ mod tests {
     #[test]
     fn full_game_surface_keeps_modules_executable() {
         let _guard = crate::save::WORLD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _network_guard = crate::network::NETWORK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::save::clear_active_world();
         let vm = LuaVm::new().expect("Lua state");
         vm.load_api().expect("recovered API loads");

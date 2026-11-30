@@ -237,6 +237,30 @@ unsafe fn push_entity(L: *mut LuaState, entity: &crate::entities::Entity) {
     lua_setfield(L, table, cstr("options").as_ptr());
 }
 
+unsafe fn local_player_name() -> String {
+    crate::network::current_target()
+        .map(|session| session.username)
+        .or_else(|| crate::settings::get("player_name").and_then(|value| value.as_str().map(str::to_owned)))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Steve".to_owned())
+}
+
+unsafe fn push_player(L: *mut LuaState, id: &str, name: &str, entity_id: Option<i64>) {
+    lua_createtable(L, 0, 8);
+    let table = lua_gettop(L);
+    set_string(L, "id", id);
+    set_string(L, "name", name);
+    if let Some(entity_id) = entity_id {
+        set_number(L, "entity_id", entity_id as f64);
+    }
+    set_number(L, "health", 20.0);
+    set_number(L, "max_health", 20.0);
+    set_number(L, "food", 20.0);
+    set_bool(L, "creative", false);
+    push_vec3(L, [0.0, 0.0, 0.0]);
+    lua_setfield(L, table, cstr("position").as_ptr());
+}
+
 unsafe fn make_settings_handle(L: *mut LuaState, id: &str, name: &str, value: &crate::json::Json) {
     make_handle(L);
     let handle = lua_gettop(L);
@@ -505,6 +529,9 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                 set_number(L, "target_port", target.port as f64);
                 set_number(L, "java_protocol", target.protocol as f64);
             }
+            if let Some(entity_id) = crate::network::entity_id() {
+                set_number(L, "entity_id", entity_id as f64);
+            }
             if let Some(info) = crate::network::session_info() {
                 let phase = match info.phase {
                     crate::network::SessionPhase::Idle => "idle",
@@ -645,6 +672,80 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
                 engine.stop(&id)
             };
             lua_pushboolean(L, ok as c_int);
+        }
+        "world.getTime" => {
+            lua_pushnumber(L, crate::save::world_time() as f64);
+        }
+        "world.setTime" => {
+            let value = lua_tonumberx(L, 1, ptr::null_mut()) as i64;
+            crate::save::set_world_time(value);
+            lua_pushboolean(L, 1);
+        }
+        "world.setWeather" => {
+            let raining = match lua_type(L, 1) {
+                LUA_TSTRING => {
+                    let text = value_string(L, 1).unwrap_or_default();
+                    text.eq_ignore_ascii_case("rain") || text.eq_ignore_ascii_case("storm")
+                }
+                _ => lua_toboolean(L, 1) != 0,
+            };
+            crate::save::set_raining(raining);
+            lua_pushboolean(L, 1);
+        }
+        "world.setEnvironment" => {
+            use crate::json::Json;
+
+            let value = lua_json(L, 1);
+            let mut time = crate::save::world_time();
+            let mut raining = crate::save::is_raining();
+            let mut clock_changed = false;
+            if let Some(next) = value.get("time").and_then(Json::as_f64) {
+                time = next as i64;
+                clock_changed = true;
+            }
+            if let Some(Json::Bool(next)) = value.get("raining") {
+                raining = *next;
+                clock_changed = true;
+            }
+            if clock_changed {
+                crate::save::set_world_time(time);
+                crate::save::set_raining(raining);
+            }
+            if matches!(value.get("reset"), Some(Json::Bool(true))) {
+                crate::lighting::set_override(None);
+                lua_pushboolean(L, 1);
+            } else {
+                let mut env = if clock_changed {
+                    crate::lighting::Environment::for_world_time(time, raining)
+                } else {
+                    crate::lighting::Environment::current()
+                };
+                let number = |key: &str| -> Option<f64> { value.get(key).and_then(Json::as_f64) };
+                let rgb = |key: &str| -> Option<[f32; 3]> {
+                    match value.get(key) {
+                        Some(Json::Array(items)) if items.len() >= 3 => {
+                            let channel = |index: usize| items[index].as_f64().unwrap_or(0.0) as f32;
+                            Some([channel(0), channel(1), channel(2)])
+                        }
+                        _ => None,
+                    }
+                };
+                for (key, slot) in [
+                    ("worldDarkness", &mut env.world_darkness),
+                    ("rainAmount", &mut env.rain_amount),
+                    ("sunset", &mut env.sunset),
+                    ("fogStart", &mut env.fog_start),
+                    ("fogEnd", &mut env.fog_end),
+                ] {
+                    if let Some(next) = number(key) {
+                        *slot = next as f32;
+                    }
+                }
+                if let Some(next) = rgb("skyTop") { env.sky_top = next; }
+                if let Some(next) = rgb("skyBottom") { env.sky_bottom = next; }
+                crate::lighting::set_override(Some(env));
+                lua_pushboolean(L, 1);
+            }
         }
         "world.getDimension" => {
             let online = crate::network::current_target().is_some();
@@ -910,6 +1011,36 @@ unsafe extern "C" fn dispatch(L: *mut LuaState) -> c_int {
             let count = lua_tonumberx(L, 3, ptr::null_mut()) as i32;
             lua_pushnumber(L, crate::widgets::take_container_item(&id, slot, count) as f64);
         }
+        "players.list" => {
+            lua_createtable(L, 0, 0);
+            let table = lua_gettop(L);
+            let local_name = local_player_name();
+            push_player(L, "local", &local_name, crate::network::entity_id());
+            lua_rawseti(L, table, 1);
+            for (index, (name, entity_id)) in crate::network::online_players().into_iter().enumerate() {
+                push_player(L, &format!("remote:{name}"), &name, Some(entity_id));
+                lua_rawseti(L, table, index as i64 + 2);
+            }
+        }
+        "players.get" => {
+            let id = value_string(L, 1).unwrap_or_default();
+            let local_name = local_player_name();
+            if id.is_empty() || id == "local" {
+                push_player(L, "local", &local_name, crate::network::entity_id());
+            } else if let Some(name) = id.strip_prefix("remote:") {
+                match crate::network::online_players().into_iter().find(|(player, _)| player == name) {
+                    Some((name, entity_id)) => push_player(L, &id, &name, Some(entity_id)),
+                    None => lua_pushnil(L),
+                }
+            } else if let Some((name, entity_id)) = crate::network::online_players()
+                .into_iter()
+                .find(|(player, _)| player.eq_ignore_ascii_case(&id))
+            {
+                push_player(L, &format!("remote:{name}"), &name, Some(entity_id));
+            } else {
+                lua_pushnil(L);
+            }
+        }
         _ if is_handle(full_name) => make_handle(L),
         _ if is_boolean(full_name) => lua_pushboolean(L, 0),
         _ if is_number(full_name) => lua_pushnumber(L, 0.0),
@@ -985,6 +1116,7 @@ mod tests {
     fn recovered_plugin_commands_consume_chat() {
         use crate::lua_vm::LuaVm;
 
+        let _network_guard = crate::network::NETWORK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let vm = LuaVm::new().expect("Lua state");
         vm.load_api().expect("recovered API loads");
         vm.exec(
@@ -1011,6 +1143,7 @@ mod tests {
         let _world_guard = crate::save::WORLD_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _network_guard = crate::network::NETWORK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::save::clear_active_world();
         let vm = LuaVm::new().expect("Lua state");
         vm.load_api().expect("recovered API loads");
@@ -1065,6 +1198,41 @@ mod tests {
 
         assert!(crate::widgets::close_container(&container));
         assert!(crate::widgets::open_window_snapshot().is_none());
+    }
+
+    #[test]
+    fn lua_time_and_environment_bindings_reach_renderer_state() {
+        use crate::lua_vm::LuaVm;
+
+        let vm = LuaVm::new().expect("Lua state");
+        vm.load_api().expect("recovered API loads");
+        vm.exec(
+            r#"
+            game.world.setTime(6000)
+            assert(game.world.getTime() == 6000)
+            game.world.setWeather(true)
+            game.world.setEnvironment{
+                worldDarkness = 0.25, rainAmount = 0.5, sunset = 0.75,
+                fogStart = 32, fogEnd = 128, skyTop = {0.2, 0.3, 0.4}
+            }
+            "#,
+        )
+        .expect("time/weather environment bindings");
+        assert!(crate::save::is_raining());
+        let env = crate::lighting::Environment::current();
+        assert_eq!(env.world_darkness, 0.25);
+        assert_eq!(env.rain_amount, 0.5);
+        assert_eq!(env.fog_end, 128.0);
+        assert_eq!(env.sky_top, [0.2, 0.3, 0.4]);
+
+        vm.exec("game.world.setEnvironment{reset = true}").unwrap();
+        let env = crate::lighting::Environment::current();
+        // Noon is darkened by rain, which remains active after the override is
+        // cleared; the override itself must no longer pin darkness to 0.25.
+        assert_eq!(env.world_darkness, 0.58);
+        assert_eq!(env.rain_amount, 1.0);
+        crate::save::set_raining(false);
+        crate::save::set_world_time(1_000);
     }
 
     #[test]

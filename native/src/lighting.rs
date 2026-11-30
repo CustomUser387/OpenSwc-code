@@ -4,6 +4,13 @@
 //! for parity comparisons. This module supplies the small host-testable subset
 //! wired into the rebuilt custom terrain shader: daylight tint, simple voxel
 //! light mixing and a distance fog blend with configurable sky colours.
+//! World time and rain come from the save layer; `g.world.setEnvironment` can
+//! override any field for the current session.
+
+use std::sync::Mutex;
+
+/// Minecraft-compatible day length in ticks.
+pub const DAY_LENGTH: i64 = 24_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {
@@ -66,6 +73,50 @@ impl Environment {
     }
 }
 
+/// Session override installed by `g.world.setEnvironment`.
+static OVERRIDE: Mutex<Option<Environment>> = Mutex::new(None);
+
+/// Free-form alias used by the Lua bridge.
+pub fn set_override(value: Option<Environment>) {
+    Environment::set_override(value);
+}
+
+impl Environment {
+    /// Build the environment for an absolute world tick. Time 0 is sunrise,
+    /// 6000 noon, 12000 sunset and 18000 midnight, matching the recovered
+    /// `Level:setTime` semantics used by mods.
+    pub fn for_world_time(time: i64, raining: bool) -> Self {
+        let phase = time.rem_euclid(DAY_LENGTH) as f32 / DAY_LENGTH as f32;
+        let sun = (phase * std::f32::consts::TAU).sin();
+        let mut env = Self::default();
+        env.world_darkness = (0.5 - 0.5 * sun).clamp(0.0, 1.0);
+        env.sunset = (-((sun / 0.24).powi(2))).exp();
+        if raining {
+            env.rain_amount = 1.0;
+            env.world_darkness = env.world_darkness.max(0.58);
+            env.fog_start = 28.0;
+            env.fog_end = 112.0;
+            env.sky_top = mix3(env.sky_top, [0.30, 0.35, 0.42], 0.65);
+            env.sky_bottom = mix3(env.sky_bottom, [0.46, 0.52, 0.58], 0.65);
+        }
+        env
+    }
+
+    /// Current environment used by the renderer: world clock/rain with an
+    /// optional Lua override applied on top.
+    pub fn current() -> Self {
+        let base = Self::for_world_time(crate::save::world_time(), crate::save::is_raining());
+        OVERRIDE.lock().map(|value| value.unwrap_or(base)).unwrap_or(base)
+    }
+
+    /// Replace the session override; `None` returns to the world clock.
+    pub fn set_override(value: Option<Self>) {
+        if let Ok(mut slot) = OVERRIDE.lock() {
+            *slot = value;
+        }
+    }
+}
+
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [
@@ -112,6 +163,26 @@ mod tests {
         let env = Environment { sunset: 1.0, ..Environment::default() };
         let horizon = env.fog_color(0.0);
         assert!(horizon[0] > horizon[2]);
+    }
+
+    #[test]
+    fn world_time_drives_daylight_and_sunset() {
+        let noon = Environment::for_world_time(6_000, false);
+        let midnight = Environment::for_world_time(18_000, false);
+        let dawn = Environment::for_world_time(0, false);
+        assert_eq!(noon.world_darkness, 0.0);
+        assert_eq!(midnight.world_darkness, 1.0);
+        assert!(dawn.sunset > 0.9);
+        assert!(noon.sunset < 0.01);
+    }
+
+    #[test]
+    fn rain_darkens_and_shortens_fog() {
+        let clear = Environment::for_world_time(6_000, false);
+        let rain = Environment::for_world_time(6_000, true);
+        assert_eq!(rain.rain_amount, 1.0);
+        assert!(rain.world_darkness > clear.world_darkness);
+        assert!(rain.fog_end < clear.fog_end);
     }
 
     #[test]

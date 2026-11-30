@@ -30,7 +30,7 @@ pub fn send(text: &str) -> bool {
         "chat_send",
         &[("text", Field::from(text)), ("cancellable", Field::Bool(true))],
     );
-    if allowed {
+    if allowed && !crate::network::send_chat(text) {
         print(text);
     }
     allowed
@@ -51,6 +51,7 @@ mod tests {
 
     #[test]
     fn commands_can_consume_chat() {
+        let _guard = crate::network::NETWORK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let vm = LuaVm::new().expect("Lua state");
         clear();
         vm.exec(

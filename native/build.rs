@@ -83,6 +83,7 @@ fn main() {
 
     cc::Build::new()
         .include(&glue_dir)
+        .include(Path::new(&ndk).join("sysroot/usr/include"))
         .flag_if_supported("-fvisibility=hidden")
         .file("src/native_activity.c")
         .compile("native_activity");

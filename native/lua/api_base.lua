@@ -81,6 +81,7 @@ function Player:_read()
 end
 function Player:getName() return self:_read().name or "Steve" end
 function Player:getId() return self._id end
+function Player:getEntityId() return self:_read().entity_id end
 function Player:isLocalPlayer() return self._id=="local" end
 function Player:isOnline() return self._ctx._joined and (self:isLocalPlayer() or g.players.get(self._id)~=nil) end
 function Player:getPosition() return pm.Vector3(self:_read().position) end

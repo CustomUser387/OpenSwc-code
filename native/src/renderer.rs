@@ -199,7 +199,9 @@ void main() {
     }
     vec4 tex = texture2D(texture0, uv);
     if (tex.a < 0.1) discard;
-    float shade = 0.55 + 0.45 * max(dot(fragNormal, normalize(vec3(0.3, 1.0, 0.2))), 0.0);
+    // Vertex colours already carry face shade and stored voxel light; keep the
+    // normal contribution subtle so it does not double-darken the atlas.
+    float shade = 0.85 + 0.15 * max(dot(fragNormal, normalize(vec3(0.3, 1.0, 0.2))), 0.0);
     vec3 daylight = mix(vec3(1.0), vec3(0.22, 0.26, 0.38), worldDarkness);
     vec3 lit = tex.rgb * fragColor.rgb * shade * daylight;
     if (rainAmount > 0.0) {
@@ -558,26 +560,6 @@ impl TerrainView {
         if uniforms.tile >= 0 {
             SetShaderValue(shader, uniforms.tile, tile.as_ptr() as *const c_void, SHADER_UNIFORM_VEC4);
         }
-        let env = crate::lighting::Environment::default();
-        let fog = [env.fog_start, env.fog_end];
-        if uniforms.world_darkness >= 0 {
-            SetShaderValue(shader, uniforms.world_darkness, &env.world_darkness as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
-        }
-        if uniforms.rain_amount >= 0 {
-            SetShaderValue(shader, uniforms.rain_amount, &env.rain_amount as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
-        }
-        if uniforms.sunset >= 0 {
-            SetShaderValue(shader, uniforms.sunset, &env.sunset as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
-        }
-        if uniforms.fog_range >= 0 {
-            SetShaderValue(shader, uniforms.fog_range, fog.as_ptr() as *const c_void, SHADER_UNIFORM_VEC2);
-        }
-        if uniforms.sky_top >= 0 {
-            SetShaderValue(shader, uniforms.sky_top, env.sky_top.as_ptr() as *const c_void, SHADER_UNIFORM_VEC3);
-        }
-        if uniforms.sky_bottom >= 0 {
-            SetShaderValue(shader, uniforms.sky_bottom, env.sky_bottom.as_ptr() as *const c_void, SHADER_UNIFORM_VEC3);
-        }
         let generator = WorldGen::new(seed);
         let center_cx = 0;
         let center_cz = 0;
@@ -656,7 +638,34 @@ impl TerrainView {
     }
 }
 
+/// Push the current world clock/weather/environment to the terrain shader.
+/// Called every frame so Lua `setTime`/`setWeather`/`setEnvironment` changes are
+/// visible without rebuilding the shader or chunks.
+unsafe fn apply_environment(terrain: &TerrainView) {
+    let env = crate::lighting::Environment::current();
+    let fog = [env.fog_start, env.fog_end];
+    if terrain.uniforms.world_darkness >= 0 {
+        SetShaderValue(terrain.shader, terrain.uniforms.world_darkness, &env.world_darkness as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
+    }
+    if terrain.uniforms.rain_amount >= 0 {
+        SetShaderValue(terrain.shader, terrain.uniforms.rain_amount, &env.rain_amount as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
+    }
+    if terrain.uniforms.sunset >= 0 {
+        SetShaderValue(terrain.shader, terrain.uniforms.sunset, &env.sunset as *const f32 as *const c_void, SHADER_UNIFORM_FLOAT);
+    }
+    if terrain.uniforms.fog_range >= 0 {
+        SetShaderValue(terrain.shader, terrain.uniforms.fog_range, fog.as_ptr() as *const c_void, SHADER_UNIFORM_VEC2);
+    }
+    if terrain.uniforms.sky_top >= 0 {
+        SetShaderValue(terrain.shader, terrain.uniforms.sky_top, env.sky_top.as_ptr() as *const c_void, SHADER_UNIFORM_VEC3);
+    }
+    if terrain.uniforms.sky_bottom >= 0 {
+        SetShaderValue(terrain.shader, terrain.uniforms.sky_bottom, env.sky_bottom.as_ptr() as *const c_void, SHADER_UNIFORM_VEC3);
+    }
+}
+
 unsafe fn draw_terrain(terrain: &TerrainView) {
+    apply_environment(terrain);
     if terrain.chunks.is_empty() {
         return;
     }
@@ -802,29 +811,79 @@ unsafe fn poll_keyboard() -> crate::player::Controls {
     }
 }
 
-/// Publish a completed socket probe to Lua on the render thread. The worker
+/// Publish live session notifications to Lua on the render thread. The worker
 /// never touches the VM, so listeners stay on the single Lua-owning thread.
 fn pump_network() {
-    let Some(info) = crate::network::session_pump() else { return };
-    let online = info.phase == crate::network::SessionPhase::Online;
-    let detail = if online {
-        format!("{} ({} ms)", info.server_id, info.latency_ms)
-    } else {
-        info.error.clone()
-    };
-    crate::events::emit(
-        "network_status",
-        &[
-            ("host", crate::events::Field::from(info.host.as_str())),
-            ("port", crate::events::Field::Number(info.port as f64)),
-            ("online", crate::events::Field::Bool(online)),
-            ("server_id", crate::events::Field::from(info.server_id.as_str())),
-            ("latency", crate::events::Field::Number(info.latency_ms as f64)),
-            ("detail", crate::events::Field::from(detail.as_str())),
-        ],
-    );
-    if !detail.is_empty() {
-        crate::chat::print(&detail);
+    use crate::network::PlayEvent;
+
+    for event in crate::network::drain_events() {
+        match event {
+            PlayEvent::Status(info) => {
+                let online = info.phase == crate::network::SessionPhase::Online;
+                let detail = if online {
+                    format!("{} ({} ms)", info.server_id, info.latency_ms)
+                } else if info.phase == crate::network::SessionPhase::Connecting {
+                    String::new()
+                } else {
+                    info.error.clone()
+                };
+                crate::events::emit(
+                    "network_status",
+                    &[
+                        ("host", crate::events::Field::from(info.host.as_str())),
+                        ("port", crate::events::Field::Number(info.port as f64)),
+                        ("online", crate::events::Field::Bool(online)),
+                        ("server_id", crate::events::Field::from(info.server_id.as_str())),
+                        ("latency", crate::events::Field::Number(info.latency_ms as f64)),
+                        ("detail", crate::events::Field::from(detail.as_str())),
+                    ],
+                );
+                if !detail.is_empty() {
+                    crate::chat::print(&detail);
+                }
+            }
+            PlayEvent::Chat { sender, message } => {
+                crate::events::emit(
+                    "chat_receive",
+                    &[
+                        ("sender", crate::events::Field::from(sender.as_str())),
+                        ("message", crate::events::Field::from(message.as_str())),
+                        ("text", crate::events::Field::from(message.as_str())),
+                    ],
+                );
+                let line = if sender.is_empty() {
+                    message
+                } else {
+                    format!("<{sender}> {message}")
+                };
+                crate::chat::print(&line);
+            }
+            PlayEvent::LocalPlayer { entity_id } => {
+                crate::events::emit(
+                    "player_local",
+                    &[("entity_id", crate::events::Field::Number(entity_id as f64))],
+                );
+            }
+            PlayEvent::PlayerJoin { name, entity_id } => {
+                crate::events::emit(
+                    "player_join",
+                    &[
+                        ("name", crate::events::Field::from(name.as_str())),
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                    ],
+                );
+            }
+            PlayEvent::PlayerLeave { name } => {
+                crate::events::emit("player_leave", &[("name", crate::events::Field::from(name.as_str()))]);
+            }
+            PlayEvent::Disconnect { reason } => {
+                crate::events::emit(
+                    "network_disconnect",
+                    &[("reason", crate::events::Field::from(reason.as_str()))],
+                );
+                crate::chat::print(&format!("Disconnected: {reason}"));
+            }
+        }
     }
 }
 
@@ -856,6 +915,7 @@ pub fn run() -> c_int {
         });
 
         let mut frame: u64 = 0;
+        let mut tick_accumulator = 0.0f64;
         let mut terrain = TerrainView::new(crate::worldgen_bridge::current_seed());
         while WindowShouldClose() == 0 {
             // `Scheduler` in api_base.lua advances from this event; without it
@@ -871,6 +931,16 @@ pub fn run() -> c_int {
             crate::ui::poll_input();
             let controls = poll_keyboard();
             pump_network();
+            if crate::ui::current_screen() == crate::ui::Screen::World {
+                // Minecraft runs at 20 TPS; accumulate elapsed time instead of
+                // assuming a fixed frame rate.
+                tick_accumulator += dt.min(0.25) * 20.0;
+                let ticks = tick_accumulator.floor() as i64;
+                if ticks > 0 {
+                    crate::save::advance_world_time(ticks);
+                    tick_accumulator -= ticks as f64;
+                }
+            }
 
             let seed = crate::worldgen_bridge::current_seed();
             if terrain.seed != seed {

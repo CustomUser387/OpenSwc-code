@@ -11,7 +11,9 @@
  */
 #include <android/asset_manager.h>
 #include <android/native_activity.h>
+#include <jni.h>
 #include <stddef.h>
+#include <string.h>
 
 void megacraft_glue_onCreate(ANativeActivity *activity, void *saved_state, size_t saved_state_size);
 void megacraft_audio_set_asset_manager(AAssetManager *manager);
@@ -27,6 +29,20 @@ int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
     return megacraft_engine_main ? megacraft_engine_main() : 0;
+}
+
+/* Copy a Java String into a Rust-owned buffer without adding a JNI export.
+ * The IME callback is the only place that needs to decode one of its arguments. */
+size_t megacraft_jstring_utf8(JNIEnv *env, jstring value, char *out, size_t capacity) {
+    if (!env || !value || !out || capacity == 0) return 0;
+    const char *chars = (*env)->GetStringUTFChars(env, value, NULL);
+    if (!chars) return 0;
+    size_t length = strlen(chars);
+    if (length >= capacity) length = capacity - 1;
+    memcpy(out, chars, length);
+    out[length] = '\0';
+    (*env)->ReleaseStringUTFChars(env, value, chars);
+    return length;
 }
 
 void megacraft_native_activity_on_create(ANativeActivity *activity, void *saved_state, size_t saved_state_size) {

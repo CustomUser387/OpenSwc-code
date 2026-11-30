@@ -306,12 +306,42 @@
   byte-identical. Strings: arm64 2262/25048 shared (9.0%); armv7 2215/29995
   shared (7.4%).
 
+### 2026-11-30 — P6 live gameplay sessions and Multiplayer UX
+
+- Replaced one-shot network probes with live Java TCP / Bedrock UDP play loops.
+  Both workers keep the socket after login, ACK Bedrock datagrams, pump outbound
+  chat from `g.chat.send`, and publish thread-safe `PlayEvent`s. Java Join Game
+  (`0x23`), Chat (`0x0F`), Player List (`0x30`) and Disconnect (`0x1A`) plus
+  Bedrock Start Game (`0x03`) and Text (`0x09`) decode into Lua events.
+- `renderer::pump_network()` drains all queued events on the Lua-owning thread
+  and emits `network_status`, `chat_receive`, `player_local`, `player_join`,
+  `player_leave` and `network_disconnect`. `g.players.list/get` and
+  `Player:getEntityId()` now expose the live local entity id and player names.
+- Added a hidden JNI helper (`megacraft_jstring_utf8`, compiled with hidden
+  visibility) so `nativeOnTextChanged` actually feeds native UI state. The
+  Multiplayer menu now persists addresses under `multiplayer.servers`, accepts
+  normalized `host:port` input, and reconnects from a localized server list.
+- Added a live loopback fake-server test that completes handshake/login, sends
+  an outbound chat line and receives an inbound chat event, plus host tests for
+  Join Game/Player List/Start Game/Text codecs and persisted server selection.
+  Network/UI/chat tests now share a lock because the session is process-global.
+- Full `tools/build_all.ps1` rerun after the live-session/UI change: host tests
+  **72/72**, both native libs build, Gradle `assembleDebug` succeeds, exports
+  **10/10** both ABIs with no extras, Lua **5/5**, signed APK and assets
+  **1336/1336** byte-identical. Strings: arm64 2263/25048 shared (9.0%);
+  armv7 2216/29995 shared (7.4%). These are coverage metrics, not parity claims.
+- Still not implemented and not faked: signed Bedrock JWT chains, Bedrock
+  ECDH/AES-CFB8 encryption, encrypted Java sessions, connected chunk/entity/
+  movement packets, original mob visuals and shipped shader parity.
+
 ### Current next actions
 
-1. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (fog, daylight,
-   water, dynamic lights) into the custom terrain shader where feasible.
+1. Decode Java chunk/entity/spawn/movement packets and keep a minimal live world
+   synchronized with the connected session.
 2. Add signed Bedrock JWT/ECDH, encrypted Java sessions and gameplay
-   packet batches.
-3. Add touch/pointer input and shipped UI textures to Lua-defined widgets.
-4. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
-5. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
+   packet batches; do not fake their crypto.
+3. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (water, dynamic
+   lights, full shader parity) into the custom terrain shader where feasible.
+4. Add touch/pointer input and shipped UI textures to Lua-defined widgets.
+5. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
+6. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
