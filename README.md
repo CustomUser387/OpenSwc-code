@@ -14,3 +14,7 @@
 - **Полный геймплей протоколов**: остальная масса Java/Bedrock пакетов, семантика инвентаря/окон/tile entities/combat/respawn-state.
 - **Мобы/модели/анимации/AI**: оригиналы заблокированы (Horizon `c9dd1c5...` 404), сейчас только placeholder.
 - **Паритет**: полный shader/UI/mobile controls/touch, поведение оригинала; byte-for-byte APK невозможен.
+
+## Авторы
+
+- [swatoichell-create](https://github.com/swatoichell-create)
