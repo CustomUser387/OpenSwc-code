@@ -1,0 +1,20 @@
+precision mediump float;
+varying mediump vec2 fragTexCoord;
+varying mediump vec4 fragColor;
+uniform sampler2D texture0;
+uniform vec4 colDiffuse;
+// MEGACRAFT_RENDER_LIGHTS
+#ifdef MC_NATIVE_RENDER_LIGHTS
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+varying highp vec3 mcLightFragPosition;
+#else
+varying mediump vec3 mcLightFragPosition;
+#endif
+varying mediump vec3 mcLightFragNormal;
+#endif
+
+void main(){vec4 c=texture2D(texture0,fragTexCoord)*fragColor*colDiffuse;if(c.a<0.05)discard;
+#ifdef MC_NATIVE_RENDER_LIGHTS
+c.rgb=mcApplyLights(c.rgb,texture2D(texture0,fragTexCoord).rgb*fragColor.rgb,mcLightFragPosition,gl_FrontFacing?mcLightFragNormal:-mcLightFragNormal);
+#endif
+gl_FragColor=c;}

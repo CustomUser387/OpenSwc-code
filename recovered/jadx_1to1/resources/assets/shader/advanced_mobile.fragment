@@ -1,0 +1,34 @@
+// GLES2 mobile post pass. Four packed controls keep the uniform budget small.
+precision mediump float;
+varying vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform vec2 resolution,sunScreen;
+uniform vec4 grade0,grade1,grade2,grade3;
+uniform vec4 colorFilter;
+vec3 bright(vec2 uv){vec3 c=texture2D(texture0,clamp(uv,.001,.999)).rgb;return c*max(0.0,max(c.r,max(c.g,c.b))-.65);}
+void main(){
+    vec2 uv=fragTexCoord,px=1.0/max(resolution,vec2(1.0));
+    vec4 original=texture2D(texture0,uv);vec3 c=original.rgb;
+    if(grade1.w>0.0){vec2 d=(uv-.5)*grade1.w*.005;c.r=texture2D(texture0,clamp(uv+d,0.0,1.0)).r;c.b=texture2D(texture0,clamp(uv-d,0.0,1.0)).b;}
+    if(grade1.y>0.0){vec3 around=texture2D(texture0,uv+vec2(px.x,0)).rgb+texture2D(texture0,uv-vec2(px.x,0)).rgb+texture2D(texture0,uv+vec2(0,px.y)).rgb+texture2D(texture0,uv-vec2(0,px.y)).rgb;c=clamp(c+(c-around*.25)*grade1.y*.7,0.0,1.0);}
+    // Sample an actual neighbourhood, including the dim pixels around a light.
+    // A two-pixel diagonal alone clipped bright pixels without a visible halo
+    // at phone resolutions. Keep the cost bounded at four/eight texture reads.
+    if(grade1.x>0.0){float spread=clamp(min(resolution.x,resolution.y)/720.0,.5,2.0);vec2 radius=px*spread*(grade3.z<.5?6.0:12.0);vec3 glow=bright(uv+vec2(radius.x,0))+bright(uv-vec2(radius.x,0))+bright(uv+vec2(0,radius.y))+bright(uv-vec2(0,radius.y));float weight=4.0;if(grade3.z>.5){vec2 inner=radius*.35;glow+=(bright(uv+inner)+bright(uv-inner)+bright(uv+vec2(inner.x,-inner.y))+bright(uv+vec2(-inner.x,inner.y)))*.5;weight=6.0;}c+=glow*(grade1.x/weight);}
+    if(grade3.x>0.0&&grade3.y>0.0){vec2 stepRay=(sunScreen-uv)*.09;vec2 sampleUV=uv;vec3 rays=vec3(0);float n=grade3.z<.5?4.0:grade3.z<1.5?6.0:8.0;for(int i=0;i<8;++i){if(float(i)<n){sampleUV+=stepRay;rays+=bright(sampleUV)*(1.0-float(i)/9.0);}}c+=rays*(grade3.x*grade3.y*.32/n);}
+    c*=exp2(grade0.w);
+    float grey=dot(c,vec3(.299,.587,.114));c=mix(vec3(grey),c,grade0.x);
+    c=(c-.5)*grade0.y+.5;c+=grade0.z*vec3(.08,.01,-.08);
+    if(grade2.x>0.0){float shade=1.0-smoothstep(.08,.7,dot(c,vec3(.299,.587,.114)));c*=1.0-grade2.x*shade*.22;if(grade2.y>.5)c+=shade*grade2.x*(grade2.y<1.5?vec3(.025,.002,-.016):vec3(-.016,.002,.025));}
+    if(grade2.w>.5){if(grade2.w<1.5)c*=vec3(1.06,1.01,.94);else if(grade2.w<2.5)c*=vec3(.94,1.01,1.06);else if(grade2.w<3.5)c=mix(vec3(dot(c,vec3(.299,.587,.114))),c,1.18);else if(grade2.w<4.5)c=vec3(dot(c,vec3(.299,.587,.114)));
+        else if(grade2.w<5.5){float l=dot(c,vec3(.299,.587,.114));c=mix(c,l*vec3(1.18,1.04,.82),.65);}
+        else if(grade2.w<6.5)c=c*vec3(1.06,.97,1.08)+vec3(.012,.008,.018);
+        else c=mix(c,c*c*(3.0-2.0*c),.3);}
+    c=mix(c,c*colorFilter.rgb,colorFilter.a);
+    c=max(c,vec3(0));
+    // Normalized Reinhard blend: the soft mode must also affect an LDR frame.
+    // The old denominator was identically one for every ordinary RGB value.
+    if(grade2.z>.5){if(grade2.z<1.5)c=mix(c,2.0*c/(1.0+c),.35);else c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.0,1.0);}
+    if(grade1.z>0.0){vec2 p=uv*2.0-1.0;c*=1.0-grade1.z*.5*smoothstep(.25,1.35,dot(p,p));}
+    gl_FragColor=vec4(clamp(c,0.0,1.0),original.a);
+}

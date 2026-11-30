@@ -1,0 +1,20 @@
+#version 100
+precision highp float;
+attribute vec3 vertexPosition;
+attribute vec2 vertexTexCoord;
+attribute vec4 vertexColor;
+uniform mat4 mvp;
+uniform mat4 matModel;
+uniform vec3 cameraPos;
+varying mediump vec2 fragTexCoord;
+varying mediump vec4 fragColor;
+varying mediump vec2 cloudDelta;
+void main() {
+    vec3 world = (matModel * vec4(vertexPosition, 1.0)).xyz;
+    // Subtract in the high precision vertex stage; fragment mediump then only
+    // carries nearby distances instead of large absolute world coordinates.
+    cloudDelta = world.xz - cameraPos.xz;
+    fragTexCoord = vertexTexCoord;
+    fragColor = vertexColor;
+    gl_Position = mvp * vec4(vertexPosition, 1.0);
+}
