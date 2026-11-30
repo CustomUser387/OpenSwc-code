@@ -39,6 +39,24 @@ impl WorldGen {
         out
     }
 
+    /// Top Y coordinate of the highest non-air block at world-space x/z.
+    /// Used by the first-person renderer for deterministic ground collision.
+    pub fn surface_height(&self, world_x: f32, world_z: f32) -> f32 {
+        let bx = world_x.floor() as i32;
+        let bz = world_z.floor() as i32;
+        let chunk_x = bx.div_euclid(16);
+        let chunk_z = bz.div_euclid(16);
+        let local_x = bx.rem_euclid(16);
+        let local_z = bz.rem_euclid(16);
+        let chunk = self.generate(chunk_x, chunk_z);
+        for y in (0..256).rev() {
+            if block_of(chunk.blocks.get(local_x, y, local_z)) != megacraft_worldgen::blocks::id::AIR {
+                return (y + 1) as f32;
+            }
+        }
+        0.0
+    }
+
     /// One drawable column per horizontal block position. The renderer uses
     /// this coarse surface view until a full greedy chunk mesher is ported; the
     /// block id is kept so colouring stays tied to real generated data.
@@ -102,6 +120,21 @@ mod tests {
     fn different_coordinates_differ() {
         let gen = WorldGen::new(403);
         assert_ne!(gen.chunk_states(0, 0), gen.chunk_states(1, 0));
+    }
+
+    #[test]
+    fn surface_height_matches_surface_cubes_across_chunk_borders() {
+        let gen = WorldGen::new(403);
+        for (world_x, world_z) in [(8.5f32, 8.5f32), (16.5, -0.5), (-1.5, 31.5)] {
+            let chunk_x = (world_x.floor() as i32).div_euclid(16);
+            let chunk_z = (world_z.floor() as i32).div_euclid(16);
+            let cube = gen
+                .surface_cubes(chunk_x, chunk_z)
+                .into_iter()
+                .find(|cube| cube.x.floor() == world_x.floor() && cube.z.floor() == world_z.floor())
+                .expect("surface column");
+            assert_eq!(gen.surface_height(world_x, world_z), cube.y + 0.5);
+        }
     }
 
     #[test]

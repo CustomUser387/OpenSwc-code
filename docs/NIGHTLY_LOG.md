@@ -245,15 +245,24 @@
   both native libs build, Gradle `assembleDebug` succeeds, exports **10/10** on
   both ABIs with no extras, Lua **5/5**, signed parity APK assembled, assets
   **1336/1336** byte-identical. String coverage remains a tracked metric
-  (arm64 2265/25048 shared, 9.0%; armv7 2212/29995 shared, 7.4% in this run).
-  Structure/save decoration feeds rendered chunks; custom normal+tiling terrain shader active; 3x3 chunk render area. full terrain_compat/render_lights parity pending.
+  (arm64 2262/25048 shared, 9.0%; armv7 2205/29995 shared, 7.4% in this run).
+  Structure/save decoration feeds rendered chunks; custom normal+tiling terrain shader active; streaming 3x3 chunk window. full terrain_compat/render_lights parity pending.
+- Added `native/src/player.rs`: host-testable first-person state with WASD/arrow
+  movement, sprinting, jumping, gravity, pitch/yaw clamping and deterministic
+  ground snapping. Added `WorldGen::surface_height` and a streaming 3x3 chunk
+  window that recentres around the player. The World screen now follows the
+  player camera; menus keep the original overview camera.
+- Full `tools/build_all.ps1` rerun after the player/streaming change: host tests
+  **50/50**, native libs build, Gradle `assembleDebug` succeeds, exports **10/10**
+  both ABIs, Lua **5/5**, signed APK and assets **1336/1336** byte-identical.
+  Strings: arm64 2262/25048 shared (9.0%); armv7 2205/29995 shared (7.4%).
 
 ### Current next actions
 
-1. Replace surface cubes with greedy chunk meshing plus shipped textures/shaders.
+1. Wire shipped `terrain_compat`/`render_lights.glsl` uniforms (fog, daylight,
+   water, dynamic lights) into the custom terrain shader where feasible.
 2. Extend network status probes to full RakNet/Java login, encryption and game
    packet batches.
-3. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
-4. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
-5. Keep `docs/JAVA_RECOVERY.md` honest about the few simplified JADX
-   `try`/`finally` paths if native integration tests expose edge cases.
+3. Add Lua-defined widget/window drawing on top of the native menu/HUD.
+4. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
+5. Run the fixed-seed emulator checklist and record fresh semantic comparisons.

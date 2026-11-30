@@ -107,6 +107,7 @@ extern "C" {
     fn EndMode3D();
     fn GetFrameTime() -> f32;
     fn IsKeyPressed(key: c_int) -> c_int;
+    fn IsKeyDown(key: c_int) -> c_int;
     fn LoadFileData(file_name: *const c_char, data_size: *mut c_int) -> *mut u8;
     fn UnloadFileData(data: *mut u8);
     fn LoadImageFromMemory(file_type: *const c_char, file_data: *const u8, data_size: c_int) -> Image;
@@ -130,8 +131,16 @@ extern "C" {
 
 const KEY_UP: c_int = 265;
 const KEY_DOWN: c_int = 264;
+const KEY_LEFT: c_int = 263;
+const KEY_RIGHT: c_int = 262;
 const KEY_ENTER: c_int = 257;
 const KEY_ESCAPE: c_int = 256;
+const KEY_W: c_int = 87;
+const KEY_A: c_int = 65;
+const KEY_S: c_int = 83;
+const KEY_D: c_int = 68;
+const KEY_SPACE: c_int = 32;
+const KEY_LEFT_SHIFT: c_int = 340;
 
 const SHADER_UNIFORM_FLOAT: c_int = 0;
 const SHADER_UNIFORM_VEC4: c_int = 3;
@@ -231,10 +240,14 @@ struct ChunkRender {
 struct TerrainView {
     seed: i64,
     chunks: Vec<(i32, i32, ChunkRender)>,
+    center_cx: i32,
+    center_cz: i32,
     material: Material,
     texture: Texture,
     shader: Shader,
     atlas: AtlasMap,
+    generator: WorldGen,
+    player: crate::player::Player,
 }
 
 fn atlas_name_to_path(name: &str) -> &'static str {
@@ -358,21 +371,26 @@ impl TerrainView {
             SetShaderValue(shader, tile_loc, tile.as_ptr() as *const c_void, SHADER_UNIFORM_VEC4);
         }
         let generator = WorldGen::new(seed);
-        let mut chunks = Vec::new();
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                let chunk = generator.generate(cx, cz);
-                let world_chunk = crate::save::WorldChunk::from_generated_with_seed(chunk, seed);
-                let data = mesh_world_chunk(&world_chunk, &atlas);
-                if let Some(render) = upload_chunk_mesh(data) {
-                    chunks.push((cx, cz, render));
-                }
-            }
-        }
-        Self { seed, chunks, material, texture, shader, atlas }
+        let center_cx = 0;
+        let center_cz = 0;
+        let player = crate::player::Player::spawn(8.5, 8.5, |x, z| generator.surface_height(x, z));
+        let mut view = Self {
+            seed,
+            chunks: Vec::new(),
+            center_cx,
+            center_cz,
+            material,
+            texture,
+            shader,
+            atlas,
+            generator,
+            player,
+        };
+        view.recenter(center_cx, center_cz);
+        view
     }
 
-    unsafe fn unload(&mut self) {
+    unsafe fn unload_chunks(&mut self) {
         for (_cx, _cz, chunk) in self.chunks.drain(..) {
             let mut m = chunk.mesh;
             m.vertices = std::ptr::null_mut();
@@ -395,6 +413,32 @@ impl TerrainView {
             drop(ManuallyDrop::into_inner(chunk.colors));
             drop(ManuallyDrop::into_inner(chunk.indices));
         }
+    }
+
+    /// Regenerate the 3x3 chunk window around a new centre chunk.
+    unsafe fn recenter(&mut self, cx: i32, cz: i32) {
+        if self.center_cx == cx && self.center_cz == cz && !self.chunks.is_empty() {
+            return;
+        }
+        self.unload_chunks();
+        self.center_cx = cx;
+        self.center_cz = cz;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let chunk_x = cx + dx;
+                let chunk_z = cz + dz;
+                let chunk = self.generator.generate(chunk_x, chunk_z);
+                let world_chunk = crate::save::WorldChunk::from_generated_with_seed(chunk, self.seed);
+                let data = mesh_world_chunk(&world_chunk, &self.atlas);
+                if let Some(render) = upload_chunk_mesh(data) {
+                    self.chunks.push((chunk_x, chunk_z, render));
+                }
+            }
+        }
+    }
+
+    unsafe fn unload(&mut self) {
+        self.unload_chunks();
         UnloadShader(self.shader);
         self.material.shader.id = 0;
         self.material.shader.locs = std::ptr::null_mut();
@@ -407,10 +451,23 @@ unsafe fn draw_terrain(terrain: &TerrainView) {
     if terrain.chunks.is_empty() {
         return;
     }
+    let (position, target) = if crate::ui::current_screen() == crate::ui::Screen::World {
+        let p = &terrain.player;
+        let f = p.forward();
+        (
+            Vector3 { x: p.x, y: p.y, z: p.z },
+            Vector3 { x: p.x + f[0] * 8.0, y: p.y + f[1] * 8.0, z: p.z + f[2] * 8.0 },
+        )
+    } else {
+        (
+            Vector3 { x: 8.0, y: 90.0, z: 28.0 },
+            Vector3 { x: 8.0, y: 64.0, z: 8.0 },
+        )
+    };
     let camera = Camera3D {
         camera_type: 0,
-        position: Vector3 { x: 8.0, y: 90.0, z: 28.0 },
-        target: Vector3 { x: 8.0, y: 64.0, z: 8.0 },
+        position,
+        target,
         up: Vector3 { x: 0.0, y: 1.0, z: 0.0 },
         fov: 60.0,
         projection: 0,
@@ -448,18 +505,39 @@ unsafe fn draw_menu(width: c_int, height: c_int) {
     }
 }
 
-unsafe fn poll_keyboard() {
-    if IsKeyPressed(KEY_UP) != 0 {
-        crate::ui::move_selection(-1);
-    }
-    if IsKeyPressed(KEY_DOWN) != 0 {
-        crate::ui::move_selection(1);
-    }
-    if IsKeyPressed(KEY_ENTER) != 0 {
-        crate::ui::activate();
-    }
-    if IsKeyPressed(KEY_ESCAPE) != 0 {
-        crate::ui::back();
+/// Menu navigation uses discrete key presses; the in-world camera uses held
+/// keys so movement is smooth between frames.
+unsafe fn poll_keyboard() -> crate::player::Controls {
+    if crate::ui::current_screen() == crate::ui::Screen::World {
+        if IsKeyPressed(KEY_ESCAPE) != 0 {
+            crate::ui::back();
+        }
+        crate::player::Controls {
+            forward: IsKeyDown(KEY_W) != 0 || IsKeyDown(KEY_UP) != 0,
+            back: IsKeyDown(KEY_S) != 0,
+            left: IsKeyDown(KEY_A) != 0,
+            right: IsKeyDown(KEY_D) != 0,
+            jump: IsKeyDown(KEY_SPACE) != 0,
+            sprint: IsKeyDown(KEY_LEFT_SHIFT) != 0,
+            look_left: IsKeyDown(KEY_LEFT) != 0,
+            look_right: IsKeyDown(KEY_RIGHT) != 0,
+            look_up: false,
+            look_down: false,
+        }
+    } else {
+        if IsKeyPressed(KEY_UP) != 0 {
+            crate::ui::move_selection(-1);
+        }
+        if IsKeyPressed(KEY_DOWN) != 0 {
+            crate::ui::move_selection(1);
+        }
+        if IsKeyPressed(KEY_ENTER) != 0 {
+            crate::ui::activate();
+        }
+        if IsKeyPressed(KEY_ESCAPE) != 0 {
+            crate::ui::back();
+        }
+        crate::player::Controls::default()
     }
 }
 
@@ -530,13 +608,22 @@ pub fn run() -> c_int {
                 ],
             );
             crate::ui::poll_input();
-            poll_keyboard();
+            let controls = poll_keyboard();
             pump_network();
 
             let seed = crate::worldgen_bridge::current_seed();
             if terrain.seed != seed {
                 terrain.unload();
                 terrain = TerrainView::new(seed);
+            }
+            if crate::ui::current_screen() == crate::ui::Screen::World {
+                {
+                    let TerrainView { generator, player, .. } = &mut terrain;
+                    crate::player::update(player, controls, dt as f32, |x, z| generator.surface_height(x, z));
+                }
+                let player_cx = (terrain.player.x / 16.0).floor() as i32;
+                let player_cz = (terrain.player.z / 16.0).floor() as i32;
+                terrain.recenter(player_cx, player_cz);
             }
 
             let width = GetScreenWidth();

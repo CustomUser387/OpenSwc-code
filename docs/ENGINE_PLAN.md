@@ -85,6 +85,6 @@ latest chat/toast line. World changes and app shutdown emit
 `network_status`. Full Lua-defined widget/window drawing, mob AI/models, encrypted
 login/join and greedy mesh/shader wiring are still missing. The repaired Java
 launcher compiles all 102 derived sources with the original JNI descriptors.
-Host suite: **44/44** tests pass; both ABIs keep exactly 10 dynamic exports;
+Host suite: **50/50** tests pass; both ABIs keep exactly 10 dynamic exports;
 full `tools/build_all.ps1` is green. See `docs/COVERAGE.md` and
 `docs/JAVA_RECOVERY.md`.

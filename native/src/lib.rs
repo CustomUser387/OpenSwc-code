@@ -26,6 +26,7 @@ mod ui;
 mod renderer;
 mod lua_vm;
 mod network;
+mod player;
 mod save;
 mod structures;
 mod worldgen_bridge;
