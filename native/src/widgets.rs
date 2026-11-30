@@ -90,7 +90,7 @@ impl Widget {
         }
     }
 
-    fn interactive(&self) -> bool {
+    pub fn interactive(&self) -> bool {
         self.visible
             && self.enabled
             && matches!(self.kind.as_str(), "button" | "toggle" | "slider" | "progress")
