@@ -931,4 +931,19 @@ mod tests {
         assert_eq!(level, 12);
         assert_eq!(total, 345);
     }
+
+    #[test]
+    fn entity_status_and_game_state_decode() {
+        let mut status = vec![0x1b];
+        status.extend_from_slice(&42i32.to_be_bytes());
+        status.push(2); // entity status byte
+        assert_eq!(parse_entity_status(&status).expect("status"), (42, 2));
+
+        let mut state = vec![0x1e];
+        state.push(3); // change gamemode reason
+        state.extend_from_slice(&1.0f32.to_be_bytes());
+        let (reason, value) = parse_change_game_state(&state).expect("state");
+        assert_eq!(reason, 3);
+        assert!((value - 1.0).abs() < 0.0001);
+    }
 }
