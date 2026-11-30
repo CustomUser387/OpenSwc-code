@@ -291,6 +291,24 @@ pub enum PlayEvent {
         entity_id: i32,
         message: String,
     },
+    Title {
+        action: i32,
+        text: String,
+        fade_in: i32,
+        stay: i32,
+        fade_out: i32,
+    },
+    WorldBorder {
+        action: i32,
+        x: f64,
+        z: f64,
+        old_radius: f64,
+        new_radius: f64,
+        speed: i64,
+        portal_teleport_boundary: i32,
+        warning_time: i32,
+        warning_blocks: i32,
+    },
     Disconnect {
         reason: String,
     },
@@ -1173,6 +1191,14 @@ fn java_play_session(
             Some(0x2d) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (event, duration, player_id, entity_id, message) = jp::parse_combat_event(&body)?;
                 publish(generation, PlayEvent::CombatEvent { event, duration, player_id, entity_id, message });
+            }
+            Some(0x48) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (action, text, fade_in, stay, fade_out) = jp::parse_title(&body)?;
+                publish(generation, PlayEvent::Title { action, text, fade_in, stay, fade_out });
+            }
+            Some(0x38) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (action, x, z, old_radius, new_radius, speed, portal_teleport_boundary, warning_time, warning_blocks) = jp::parse_world_border(&body)?;
+                publish(generation, PlayEvent::WorldBorder { action, x, z, old_radius, new_radius, speed, portal_teleport_boundary, warning_time, warning_blocks });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
@@ -3554,6 +3580,8 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
+
+
 
 
 

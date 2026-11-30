@@ -192,6 +192,23 @@ impl<'a> Cursor<'a> {
         Ok(f64::from_bits(self.take(8)?.try_into().map(u64::from_be_bytes).expect("8 bytes")))
     }
 
+    fn varlong(&mut self) -> Result<i64, String> {
+        let mut num_read = 0u32;
+        let mut result: u64 = 0;
+        loop {
+            let read = self.u8()?;
+            result |= ((read & 0x7f) as u64) << (7 * num_read);
+            num_read += 1;
+            if num_read > 10 {
+                return Err("Java varlong is too large".to_owned());
+            }
+            if read & 0x80 == 0 {
+                break;
+            }
+        }
+        Ok(result as i64)
+    }
+
     fn varint(&mut self) -> Result<i32, String> {
         let mut value: u32 = 0;
         for index in 0..5 {
@@ -892,6 +909,59 @@ pub fn parse_combat_event(body: &[u8]) -> Result<(i32, i32, i32, i32, String), S
     Ok((event, duration, player_id, entity_id, message))
 }
 
+/// Parse `Title` (0x48). Returns (action, text, fade_in, stay, fade_out).
+pub fn parse_title(body: &[u8]) -> Result<(i32, String, i32, i32, i32), String> {
+    check_id(body, 0x48, "title")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let action = cursor.varint()?;
+    let mut text = String::new();
+    let mut fade_in = 0;
+    let mut stay = 0;
+    let mut fade_out = 0;
+    match action {
+        0 | 1 | 2 => text = cursor.string()?,
+        3 => {
+            fade_in = cursor.i32()?;
+            stay = cursor.i32()?;
+            fade_out = cursor.i32()?;
+        }
+        _ => {}
+    }
+    Ok((action, text, fade_in, stay, fade_out))
+}
+
+/// Parse `World Border` (0x38). Returns (action, x, z, old_radius, new_radius, speed, portal_teleport_boundary, warning_time, warning_blocks).
+pub fn parse_world_border(body: &[u8]) -> Result<(i32, f64, f64, f64, f64, i64, i32, i32, i32), String> {
+    check_id(body, 0x38, "world border")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let action = cursor.varint()?;
+    let mut x = 0.0f64;
+    let mut z = 0.0f64;
+    let mut old_radius = 0.0f64;
+    let mut new_radius = 0.0f64;
+    let mut speed: i64 = 0;
+    let mut portal = 0i32;
+    let mut warn_time = 0i32;
+    let mut warn_blocks = 0i32;
+    match action {
+        0 => { new_radius = cursor.f64()?; }
+        1 => { old_radius = cursor.f64()?; new_radius = cursor.f64()?; speed = cursor.varlong()?; }
+        2 => { x = cursor.f64()?; z = cursor.f64()?; }
+        3 => {
+            x = cursor.f64()?; z = cursor.f64()?;
+            old_radius = cursor.f64()?; new_radius = cursor.f64()?;
+            speed = cursor.varlong()?;
+            portal = cursor.varint()?;
+            warn_time = cursor.varint()?;
+            warn_blocks = cursor.varint()?;
+        }
+        4 => { warn_time = cursor.varint()?; }
+        5 => { warn_blocks = cursor.varint()?; }
+        _ => {}
+    }
+    Ok((action, x, z, old_radius, new_radius, speed, portal, warn_time, warn_blocks))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1328,7 +1398,27 @@ mod tests {
         let (event, dur, pid, eid, msg) = parse_combat_event(&combat).expect("combat");
         assert_eq!((event, dur, pid, eid, msg.as_str()), (2, 0, 5, 7, "dead"));
     }
+
+    #[test]
+    fn title_and_world_border_decode() {
+        let mut title = vec![0x48];
+        title.extend_from_slice(&encode_varint(0)); // set title
+        title.extend_from_slice(&encode_varint("Hello".len() as i32));
+        title.extend_from_slice(b"Hello");
+        let (action, text, _, _, _) = parse_title(&title).expect("title");
+        assert_eq!((action, text.as_str()), (0, "Hello"));
+
+        let mut border = vec![0x38];
+        border.extend_from_slice(&encode_varint(0)); // set size
+        border.extend_from_slice(&100.0f64.to_be_bytes());
+        let (action, _x, _z, _old, new_r, _speed, _portal, _wt, _wb) = parse_world_border(&border).expect("border");
+        assert_eq!(action, 0);
+        assert!((new_r - 100.0).abs() < 0.001);
+    }
 }
+
+
+
 
 
 

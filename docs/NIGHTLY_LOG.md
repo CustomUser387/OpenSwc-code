@@ -467,3 +467,9 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Set Cooldown  x17, Player List Header/Footer  x4A, Combat Event  x2D.
 - Network emits PlayEvent variants; renderer emits item_cooldown, playerlist_header, combat_event.
 - Host tests: 95/95 pass. build_all not rerun in this slice yet.
+
+## 2026-11-30 - Java 340 title/world border (P6)
+
+- Added Java 340 decoders/tests: Title  x48, World Border  x38; added cursor arlong.
+- Network emits PlayEvent variants; renderer emits 	itle, world_border.
+- Host tests: 96/96 pass. build_all running in background from previous checkpoint attempt (will re-run if needed).

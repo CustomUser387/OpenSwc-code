@@ -1368,6 +1368,34 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::Title { action, text, fade_in, stay, fade_out } => {
+                crate::events::emit(
+                    "title",
+                    &[
+                        ("action", crate::events::Field::Number(action as f64)),
+                        ("text", crate::events::Field::from(text.as_str())),
+                        ("fade_in", crate::events::Field::Number(fade_in as f64)),
+                        ("stay", crate::events::Field::Number(stay as f64)),
+                        ("fade_out", crate::events::Field::Number(fade_out as f64)),
+                    ],
+                );
+            }
+            PlayEvent::WorldBorder { action, x, z, old_radius, new_radius, speed, portal_teleport_boundary, warning_time, warning_blocks } => {
+                crate::events::emit(
+                    "world_border",
+                    &[
+                        ("action", crate::events::Field::Number(action as f64)),
+                        ("x", crate::events::Field::Number(x)),
+                        ("z", crate::events::Field::Number(z)),
+                        ("old_radius", crate::events::Field::Number(old_radius)),
+                        ("new_radius", crate::events::Field::Number(new_radius)),
+                        ("speed", crate::events::Field::Number(speed as f64)),
+                        ("portal_teleport_boundary", crate::events::Field::Number(portal_teleport_boundary as f64)),
+                        ("warning_time", crate::events::Field::Number(warning_time as f64)),
+                        ("warning_blocks", crate::events::Field::Number(warning_blocks as f64)),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",
@@ -1531,6 +1559,7 @@ pub fn run() -> c_int {
     }
     0
 }
+
 
 
 
