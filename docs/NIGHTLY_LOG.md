@@ -426,3 +426,14 @@
 - Java protocol 340 live session decodes additional packets: Update Block Entity ( x09, stores generic NBT and emits lock_entity_load), Spawn Position ( x46), Server Difficulty ( x0D), and Player Abilities ( x2C, emitted as events). Existing chunk/block/entity/time/keepalive/movement handling unchanged.
 - Added host codec tests for Update Block Entity and spawn/difficulty/abilities. Host suite: **88/88** pass.
 - Honest limits unchanged: no signed Bedrock/JWT/ECDH/AES-CFB8, no encrypted Java sessions, no complete Bedrock/Java gameplay coverage, no semantic tile entities, no original mob visuals/models/animations, no shipped shader parity. Horizon commit c9dd1c5d54cbec3b05a2372ad137a4f9c1425d21 still 404.
+
+## 2026-11-30 - Java 340 player-state packets (P6)
+
+- Added clean-room Java 340 decoders in 
+ative/src/java_protocol.rs: Update Health  x41, Respawn  x35, Held Item Change clientbound  x3A, Set Experience  x40, with host tests.
+- 
+ative/src/network.rs queues new PlayEvents for these packets; Respawn updates stored dimension atomically before publish. No fake semantic gameplay/inventory/tile-entity behavior added.
+- 
+ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_respawn, held_item_change, player_experience.
+- Docs updated (COVERAGE.md, PARITY.md) to reflect the bounded subset and 89/89 host tests.
+- git remote set to https://github.com/CustomUser387/openSwc.git per user request; push attempted after verification.

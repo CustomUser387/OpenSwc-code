@@ -1143,6 +1143,43 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::HealthUpdate { health, food, saturation } => {
+                crate::events::emit(
+                    "player_health",
+                    &[
+                        ("health", crate::events::Field::Number(health as f64)),
+                        ("food", crate::events::Field::Number(food as f64)),
+                        ("saturation", crate::events::Field::Number(saturation as f64)),
+                    ],
+                );
+            }
+            PlayEvent::Respawn { dimension, difficulty, gamemode, level_type } => {
+                crate::events::emit(
+                    "player_respawn",
+                    &[
+                        ("dimension", crate::events::Field::Number(dimension as f64)),
+                        ("difficulty", crate::events::Field::Number(difficulty as f64)),
+                        ("gamemode", crate::events::Field::Number(gamemode as f64)),
+                        ("level_type", crate::events::Field::from(level_type.as_str())),
+                    ],
+                );
+            }
+            PlayEvent::HeldItemChange { slot } => {
+                crate::events::emit(
+                    "held_item_change",
+                    &[("slot", crate::events::Field::Number(slot as f64))],
+                );
+            }
+            PlayEvent::ExperienceUpdate { experience_bar, level, total_experience } => {
+                crate::events::emit(
+                    "player_experience",
+                    &[
+                        ("bar", crate::events::Field::Number(experience_bar as f64)),
+                        ("level", crate::events::Field::Number(level as f64)),
+                        ("total", crate::events::Field::Number(total_experience as f64)),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",

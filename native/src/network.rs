@@ -180,6 +180,25 @@ pub enum PlayEvent {
         world_age: i64,
         time_of_day: i64,
     },
+    HealthUpdate {
+        health: f32,
+        food: i32,
+        saturation: f32,
+    },
+    Respawn {
+        dimension: i32,
+        difficulty: u8,
+        gamemode: u8,
+        level_type: String,
+    },
+    HeldItemChange {
+        slot: i8,
+    },
+    ExperienceUpdate {
+        experience_bar: f32,
+        level: i32,
+        total_experience: i32,
+    },
     Disconnect {
         reason: String,
     },
@@ -968,6 +987,28 @@ fn java_play_session(
             Some(0x47) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (world_age, time_of_day) = jp::parse_time_update(&body)?;
                 publish(generation, PlayEvent::TimeUpdate { world_age, time_of_day });
+            }
+            Some(0x41) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (health, food, saturation) = jp::parse_update_health(&body)?;
+                publish(generation, PlayEvent::HealthUpdate { health, food, saturation });
+            }
+            Some(0x35) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (dimension, difficulty, gamemode, level_type) = jp::parse_respawn(&body)?;
+                if is_current(generation) {
+                    DIMENSION.store(dimension, Ordering::SeqCst);
+                }
+                publish(generation, PlayEvent::Respawn { dimension, difficulty, gamemode, level_type });
+            }
+            Some(0x3a) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let slot = jp::parse_held_item_change(&body)?;
+                publish(generation, PlayEvent::HeldItemChange { slot });
+            }
+            Some(0x40) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (experience_bar, level, total_experience) = jp::parse_set_experience(&body)?;
+                publish(
+                    generation,
+                    PlayEvent::ExperienceUpdate { experience_bar, level, total_experience },
+                );
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);

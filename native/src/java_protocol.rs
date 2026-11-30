@@ -586,6 +586,44 @@ pub fn parse_player_abilities(body: &[u8]) -> Result<(u8, f32, f32), String> {
     Ok((flags, fly_speed, fov_modifier))
 }
 
+/// Parse `Update Health` (0x41).
+pub fn parse_update_health(body: &[u8]) -> Result<(f32, i32, f32), String> {
+    check_id(body, 0x41, "update health")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let health = cursor.f32()?;
+    let food = cursor.varint()?;
+    let saturation = cursor.f32()?;
+    Ok((health, food, saturation))
+}
+
+/// Parse `Respawn` (0x35).
+pub fn parse_respawn(body: &[u8]) -> Result<(i32, u8, u8, String), String> {
+    check_id(body, 0x35, "respawn")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let dimension = cursor.i32()?;
+    let difficulty = cursor.u8()?;
+    let gamemode = cursor.u8()?;
+    let level_type = cursor.string()?;
+    Ok((dimension, difficulty, gamemode, level_type))
+}
+
+/// Parse `Held Item Change` clientbound (0x3A).
+pub fn parse_held_item_change(body: &[u8]) -> Result<i8, String> {
+    check_id(body, 0x3a, "held item change")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    Ok(cursor.u8()? as i8)
+}
+
+/// Parse `Set Experience` (0x40).
+pub fn parse_set_experience(body: &[u8]) -> Result<(f32, i32, i32), String> {
+    check_id(body, 0x40, "set experience")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let experience_bar = cursor.f32()?;
+    let level = cursor.varint()?;
+    let total_experience = cursor.varint()?;
+    Ok((experience_bar, level, total_experience))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -840,5 +878,39 @@ mod tests {
         destroy.extend_from_slice(&encode_varint(7));
         destroy.extend_from_slice(&encode_varint(9));
         assert_eq!(parse_destroy_entities(&destroy).expect("destroy"), vec![7, 9]);
+    }
+
+    #[test]
+    fn health_respawn_held_item_and_experience_decode() {
+        let mut health = vec![0x41];
+        health.extend_from_slice(&18.5f32.to_be_bytes());
+        health.extend_from_slice(&encode_varint(17));
+        health.extend_from_slice(&4.2f32.to_be_bytes());
+        let (h, food, sat) = parse_update_health(&health).expect("health");
+        assert!((h - 18.5).abs() < 0.0001);
+        assert_eq!(food, 17);
+        assert!((sat - 4.2).abs() < 0.0001);
+
+        let mut respawn = vec![0x35];
+        respawn.extend_from_slice(&(-1i32).to_be_bytes());
+        respawn.push(2); // difficulty
+        respawn.push(1); // gamemode
+        respawn.extend_from_slice(&encode_varint("default".len() as i32));
+        respawn.extend_from_slice(b"default");
+        let (dim, diff, gm, level_type) = parse_respawn(&respawn).expect("respawn");
+        assert_eq!((dim, diff, gm), (-1, 2, 1));
+        assert_eq!(level_type, "default");
+
+        let held = vec![0x3a, 4u8 as i8 as u8];
+        assert_eq!(parse_held_item_change(&held).expect("held"), 4);
+
+        let mut xp = vec![0x40];
+        xp.extend_from_slice(&0.5f32.to_be_bytes());
+        xp.extend_from_slice(&encode_varint(12));
+        xp.extend_from_slice(&encode_varint(345));
+        let (bar, level, total) = parse_set_experience(&xp).expect("xp");
+        assert!((bar - 0.5).abs() < 0.0001);
+        assert_eq!(level, 12);
+        assert_eq!(total, 345);
     }
 }
