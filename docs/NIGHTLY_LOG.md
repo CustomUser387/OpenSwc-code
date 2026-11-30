@@ -226,6 +226,26 @@
   **2063/29995 shared (6.9%)**. This is a tracked coverage metric, not a claim
   of string parity.
 
+### 2026-11-30 — P6 resume: meshed terrain rendering
+
+- Added `native/src/terrain_render.rs`: host-testable culled face meshing for
+  mc-rs chunks, block->texture mapping, and atlas UV map. Two new host tests
+  cover determinism/non-empty mesh and culling sanity.
+- `native/src/renderer.rs` now builds a runtime texture atlas from local
+  `original/assets/image/blocks/*.png` (APK assets via raylib `LoadFileData`),
+  uploads chunk meshes to GPU, and draws them with `DrawMesh` +
+  `LoadMaterialDefault`/diffuse texture (point filter). CPU mesh vectors are
+  kept alive with `ManuallyDrop` and freed after GPU-only `UnloadMesh`; no extra
+  dynamic exports added.
+- This is **culled face meshing**, not full greedy meshing. Shipped terrain
+  shaders (`terrain_compat`, `render_lights.glsl`) and structure/save decoration
+  are still not integrated into the render path.
+- Full `tools/build_all.ps1` rerun after the renderer change: host tests **43/43**,
+  both native libs build, Gradle `assembleDebug` succeeds, exports **10/10** on
+  both ABIs with no extras, Lua **5/5**, signed parity APK assembled, assets
+  **1336/1336** byte-identical. String coverage remains a tracked metric
+  (arm64 2249/25048 shared, 9.0%; armv7 2192/29995 shared, 7.3% in this run).
+
 ### Current next actions
 
 1. Replace surface cubes with greedy chunk meshing plus shipped textures/shaders.

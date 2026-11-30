@@ -54,9 +54,9 @@ functions detected in the Lua sources (including dynamic `g[kind].register`) are
 generated and registered (`native/src/game_bindings_generated.rs`).
 P2 extended in P6: raylib 5.5 is vendored and statically linked for Android with hidden
 visibility, native_app_glue calls raylib's `android_main`, and a private Rust callback
-drives a window loop that draws a generated chunk surface in 3D, localized menus and
-the Lua status/HUD. Greedy meshing, shipped textures/shaders and mob visuals are not
-wired yet.
+drives a window loop that draws culled face-meshed generated chunks with a runtime
+block atlas, localized menus and the Lua status/HUD. Greedy meshing, shipped
+terrain shaders/lights and mob visuals are not wired yet.
 P3 extended in P6: `native/src/network.rs` implements RakNet magic/ping/pong,
 Open Connection Request/Reply 1/2, reliable frame sets, Java VarInt/handshake/status
 for protocols 4/47/340 and Bedrock batch framing. `g.worlds.enter` starts a
@@ -85,6 +85,6 @@ latest chat/toast line. World changes and app shutdown emit
 `network_status`. Full Lua-defined widget/window drawing, mob AI/models, encrypted
 login/join and greedy mesh/shader wiring are still missing. The repaired Java
 launcher compiles all 102 derived sources with the original JNI descriptors.
-Host suite: **41/41** tests pass; both ABIs keep exactly 10 dynamic exports;
+Host suite: **43/43** tests pass; both ABIs keep exactly 10 dynamic exports;
 full `tools/build_all.ps1` is green. See `docs/COVERAGE.md` and
 `docs/JAVA_RECOVERY.md`.

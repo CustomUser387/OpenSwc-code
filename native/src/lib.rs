@@ -20,6 +20,7 @@ mod game_bindings_generated;
 mod json;
 mod localization;
 mod settings;
+mod terrain_render;
 mod ui;
 #[cfg(target_os = "android")]
 mod renderer;

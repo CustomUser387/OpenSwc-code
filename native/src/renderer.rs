@@ -2,61 +2,126 @@
 //!
 //! raylib 5.5 is vendored with hidden visibility and statically linked, matching
 //! the engine backend identified from the original binary (`rlgl`, `rmodels`,
-//! `raudio`). The loop now draws a real generated chunk surface, a localized
+//! `raudio`). The loop draws a meshed generated chunk with textures, a localized
 //! menu stack and the Lua-driven chat/toast HUD.
 
-use std::ffi::{c_char, c_int, CString};
+use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 
-use crate::worldgen_bridge::{SurfaceCube, WorldGen};
+use crate::terrain_render::{mesh_chunk, test_atlas_map, AtlasMap, ChunkMeshData, ATLAS_TEXTURES};
+use crate::worldgen_bridge::WorldGen;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vector2 { x: f32, y: f32 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vector3 { x: f32, y: f32, z: f32 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Vector3 {
-    x: f32,
-    y: f32,
-    z: f32,
+struct Matrix {
+    m0: f32, m4: f32, m8: f32, m12: f32,
+    m1: f32, m5: f32, m9: f32, m13: f32,
+    m2: f32, m6: f32, m10: f32, m14: f32,
+    m3: f32, m7: f32, m11: f32, m15: f32,
+}
+impl Matrix {
+    fn identity() -> Self {
+        Self { m0:1.0,m4:0.0,m8:0.0,m12:0.0,m1:0.0,m5:1.0,m9:0.0,m13:0.0,m2:0.0,m6:0.0,m10:1.0,m14:0.0,m3:0.0,m7:0.0,m11:0.0,m15:1.0 }
+    }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Camera3D {
-    camera_type: c_int,
-    position: Vector3,
-    target: Vector3,
-    up: Vector3,
-    fov: f32,
-    projection: c_int,
-    near_plane: f32,
-    far_plane: f32,
-}
+struct Camera3D { camera_type: c_int, position: Vector3, target: Vector3, up: Vector3, fov: f32, projection: c_int, near_plane: f32, far_plane: f32 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Color {
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
+struct Color { r: u8, g: u8, b: u8, a: u8 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Rectangle { x: f32, y: f32, width: f32, height: f32 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Image { data: *mut c_void, width: c_int, height: c_int, mipmaps: c_int, format: c_int }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Texture { id: c_uint, width: c_int, height: c_int, mipmaps: c_int, format: c_int }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Shader { id: c_uint, locs: *mut c_int }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MaterialMap { texture: Texture, color: Color, value: f32 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Material { shader: Shader, maps: *mut MaterialMap, params: [f32; 4] }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Mesh {
+    vertex_count: c_int, triangle_count: c_int,
+    vertices: *mut f32, texcoords: *mut f32, texcoords2: *mut f32, normals: *mut f32,
+    tangents: *mut f32, colors: *mut u8, indices: *mut u16,
+    anim_vertices: *mut f32, anim_normals: *mut f32, bone_ids: *mut u8, bone_weights: *mut f32,
+    bone_matrices: *mut Matrix, bone_count: c_int, vao_id: c_uint, vbo_id: *mut c_uint,
 }
+impl Mesh {
+    fn empty() -> Self {
+        Self {
+            vertex_count:0, triangle_count:0,
+            vertices:std::ptr::null_mut(), texcoords:std::ptr::null_mut(), texcoords2:std::ptr::null_mut(),
+            normals:std::ptr::null_mut(), tangents:std::ptr::null_mut(), colors:std::ptr::null_mut(),
+            indices:std::ptr::null_mut(), anim_vertices:std::ptr::null_mut(), anim_normals:std::ptr::null_mut(),
+            bone_ids:std::ptr::null_mut(), bone_weights:std::ptr::null_mut(), bone_matrices:std::ptr::null_mut(),
+            bone_count:0, vao_id:0, vbo_id:std::ptr::null_mut(),
+        }
+    }
+}
+
+const PIXELFORMAT_UNCOMPRESSED_R8G8B8A8: c_int = 7;
+const MATERIAL_MAP_DIFFUSE: c_int = 0;
+const TEXTURE_FILTER_POINT: c_int = 0;
 
 #[link(name = "raylib", kind = "static")]
 extern "C" {
     fn InitWindow(width: c_int, height: c_int, title: *const c_char);
     fn CloseWindow();
     fn WindowShouldClose() -> c_int;
+    fn SetTargetFPS(fps: c_int);
+    fn GetScreenWidth() -> c_int;
+    fn GetScreenHeight() -> c_int;
     fn BeginDrawing();
     fn EndDrawing();
     fn ClearBackground(color: Color);
-    fn DrawRectangle(pos_x: c_int, pos_y: c_int, width: c_int, height: c_int, color: Color);
-    fn DrawText(text: *const c_char, pos_x: c_int, pos_y: c_int, font_size: c_int, color: Color);
-    fn GetScreenWidth() -> c_int;
-    fn GetScreenHeight() -> c_int;
-    fn GetFrameTime() -> f32;
-    fn SetTargetFPS(fps: c_int);
-    fn IsKeyPressed(key: c_int) -> c_int;
+    fn DrawText(text: *const c_char, x: c_int, y: c_int, font_size: c_int, color: Color);
+    fn DrawRectangle(x: c_int, y: c_int, width: c_int, height: c_int, color: Color);
     fn BeginMode3D(camera: Camera3D);
     fn EndMode3D();
-    fn DrawCube(position: Vector3, width: f32, height: f32, depth: f32, color: Color);
+    fn GetFrameTime() -> f32;
+    fn IsKeyPressed(key: c_int) -> c_int;
+    fn LoadFileData(file_name: *const c_char, data_size: *mut c_int) -> *mut u8;
+    fn UnloadFileData(data: *mut u8);
+    fn LoadImageFromMemory(file_type: *const c_char, file_data: *const u8, data_size: c_int) -> Image;
+    fn GenImageColor(width: c_int, height: c_int, color: Color) -> Image;
+    fn ImageDraw(dst: *mut Image, src: Image, src_rec: Rectangle, dst_rec: Rectangle, tint: Color);
+    fn UnloadImage(image: Image);
+    fn LoadTextureFromImage(image: Image) -> Texture;
+    fn UnloadTexture(texture: Texture);
+    fn SetTextureFilter(texture: Texture, filter: c_int);
+    fn UploadMesh(mesh: *mut Mesh, dynamic: bool);
+    fn UnloadMesh(mesh: Mesh);
+    fn LoadMaterialDefault() -> Material;
+    fn UnloadMaterial(material: Material);
+    fn SetMaterialTexture(material: *mut Material, map_type: c_int, texture: Texture);
+    fn DrawMesh(mesh: Mesh, material: Material, transform: Matrix);
 }
 
 const KEY_UP: c_int = 265;
@@ -84,61 +149,198 @@ unsafe fn draw_centered(text: &str, y: c_int, width: c_int, size: c_int) {
     }
 }
 
-fn block_color(block: u16) -> Color {
-    match block {
-        1 => Color { r: 128, g: 128, b: 128, a: 255 }, // stone
-        2 | 18 => Color { r: 86, g: 150, b: 72, a: 255 }, // grass / leaves
-        3 => Color { r: 134, g: 96, b: 64, a: 255 },  // dirt
-        8 | 9 => Color { r: 58, g: 110, b: 190, a: 200 }, // water
-        12 | 24 => Color { r: 219, g: 207, b: 163, a: 255 }, // sand
-        17 => Color { r: 102, g: 72, b: 44, a: 255 }, // log
-        14 | 15 | 16 | 21 | 56 | 73 | 129 => Color { r: 145, g: 145, b: 155, a: 255 }, // ore
-        _ => Color { r: 112, g: 112, b: 112, a: 255 },
-    }
+use std::mem::ManuallyDrop;
+
+struct ChunkRender {
+    mesh: Mesh,
+    vertices: ManuallyDrop<Vec<f32>>,
+    texcoords: ManuallyDrop<Vec<f32>>,
+    normals: ManuallyDrop<Vec<f32>>,
+    colors: ManuallyDrop<Vec<u8>>,
+    indices: ManuallyDrop<Vec<u16>>,
 }
 
 struct TerrainView {
     seed: i64,
-    cubes: Vec<SurfaceCube>,
+    chunks: Vec<ChunkRender>,
+    material: Material,
+    texture: Texture,
+    atlas: AtlasMap,
+}
+
+fn atlas_name_to_path(name: &str) -> &'static str {
+    match name {
+        "stone" => "image/blocks/stone.png",
+        "dirt" => "image/blocks/dirt.png",
+        "grass_top" => "image/blocks/grass_top.png",
+        "grass_side" => "image/blocks/grass_side.png",
+        "sand" => "image/blocks/sand.png",
+        "gravel" => "image/blocks/gravel.png",
+        "log_oak" => "image/blocks/log_oak.png",
+        "log_oak_top" => "image/blocks/log_oak_top.png",
+        "leaves_oak" => "image/blocks/leaves_oak.png",
+        "water_still" => "image/blocks/water_still.png",
+        "cobblestone" => "image/blocks/cobblestone.png",
+        "planks_oak" => "image/blocks/planks_oak.png",
+        "bedrock" => "image/blocks/bedrock.png",
+        "gold_ore" => "image/blocks/gold_ore.png",
+        "iron_ore" => "image/blocks/iron_ore.png",
+        "coal_ore" => "image/blocks/coal_ore.png",
+        "glass" => "image/blocks/glass.png",
+        "brick" => "image/blocks/brick.png",
+        "mossy_cobblestone" => "image/blocks/cobblestone_mossy.png",
+        "obsidian" => "image/blocks/obsidian.png",
+        "snow" => "image/blocks/snow.png",
+        "ice" => "image/blocks/ice.png",
+        "clay" => "image/blocks/clay.png",
+        "cactus_side" => "image/blocks/cactus_side.png",
+        "cactus_top" => "image/blocks/cactus_top.png",
+        "sandstone_top" => "image/blocks/sandstone_top.png",
+        "sandstone_normal" => "image/blocks/sandstone_normal.png",
+        "tallgrass" => "image/blocks/tallgrass.png",
+        "flower_rose" => "image/blocks/flower_rose.png",
+        "flower_dandelion" => "image/blocks/flower_dandelion.png",
+        "mycelium_top" => "image/blocks/mycelium_top.png",
+        "mycelium_side" => "image/blocks/mycelium_side.png",
+        _ => "image/blocks/stone.png",
+    }
+}
+
+unsafe fn load_image_asset(path: &str) -> Option<Image> {
+    let cpath = CString::new(path).ok()?;
+    let mut size: c_int = 0;
+    let data = LoadFileData(cpath.as_ptr(), &mut size);
+    if data.is_null() || size <= 0 {
+        return None;
+    }
+    let ext = CString::new(".png").ok()?;
+    let mut img = LoadImageFromMemory(ext.as_ptr(), data, size);
+    UnloadFileData(data);
+    if img.data.is_null() || img.width <= 0 || img.height <= 0 {
+        return None;
+    }
+    if img.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 {
+        // Fallback: treat as unusable; caller will fill magenta.
+        UnloadImage(img);
+        return None;
+    }
+    Some(img)
+}
+
+unsafe fn build_atlas() -> (Texture, AtlasMap) {
+    let cols = 8i32;
+    let rows = ((ATLAS_TEXTURES.len() as i32) + cols - 1) / cols;
+    let cell = 16i32;
+    let mut atlas_img = GenImageColor(cols * cell, rows * cell, Color { r: 255, g: 0, b: 255, a: 255 });
+    let mut map = AtlasMap::new(cols as u32, rows as u32);
+    for (i, name) in ATLAS_TEXTURES.iter().enumerate() {
+        let col = (i as i32) % cols;
+        let row = (i as i32) / cols;
+        map.insert(name, col as u32, row as u32);
+        let path = atlas_name_to_path(name);
+        if let Some(src) = load_image_asset(path) {
+            let src_rec = Rectangle { x: 0.0, y: 0.0, width: src.width.min(cell) as f32, height: src.height.min(cell) as f32 };
+            let dst_rec = Rectangle { x: (col * cell) as f32, y: (row * cell) as f32, width: cell as f32, height: cell as f32 };
+            ImageDraw(&mut atlas_img, src, src_rec, dst_rec, Color { r: 255, g: 255, b: 255, a: 255 });
+            UnloadImage(src);
+        }
+    }
+    let tex = LoadTextureFromImage(atlas_img);
+    SetTextureFilter(tex, TEXTURE_FILTER_POINT);
+    UnloadImage(atlas_img);
+    (tex, map)
+}
+
+unsafe fn upload_chunk_mesh(data: ChunkMeshData) -> Option<ChunkRender> {
+    if data.is_empty() || data.vertices.len() / 3 > u16::MAX as usize {
+        return None;
+    }
+    let mut mesh = Mesh::empty();
+    mesh.vertex_count = (data.vertices.len() / 3) as c_int;
+    mesh.triangle_count = (data.indices.len() / 3) as c_int;
+    let mut vertices = ManuallyDrop::new(data.vertices);
+    let mut texcoords = ManuallyDrop::new(data.texcoords);
+    let mut normals = ManuallyDrop::new(data.normals);
+    let mut colors = ManuallyDrop::new(data.colors);
+    let mut indices = ManuallyDrop::new(data.indices);
+    mesh.vertices = vertices.as_mut_ptr();
+    mesh.texcoords = texcoords.as_mut_ptr();
+    mesh.normals = normals.as_mut_ptr();
+    mesh.colors = colors.as_mut_ptr();
+    mesh.indices = indices.as_mut_ptr();
+    UploadMesh(&mut mesh, false);
+    Some(ChunkRender { mesh, vertices, texcoords, normals, colors, indices })
 }
 
 impl TerrainView {
-    fn new(seed: i64) -> Self {
+    unsafe fn new(seed: i64) -> Self {
+        let (texture, atlas) = build_atlas();
+        let mut material = LoadMaterialDefault();
+        SetMaterialTexture(&mut material, MATERIAL_MAP_DIFFUSE, texture);
         let generator = WorldGen::new(seed);
-        let mut cubes = Vec::with_capacity(256);
+        let mut chunks = Vec::new();
         for x in 0..1 {
             for z in 0..1 {
-                cubes.extend(generator.surface_cubes(x, z));
+                let chunk = generator.generate(x, z);
+                let data = mesh_chunk(&chunk, &atlas);
+                if let Some(render) = upload_chunk_mesh(data) {
+                    chunks.push(render);
+                }
             }
         }
-        Self { seed, cubes }
+        Self { seed, chunks, material, texture, atlas }
+    }
+
+    unsafe fn unload(&mut self) {
+        for chunk in self.chunks.drain(..) {
+            // UploadMesh copies data to GPU; avoid UnloadMesh freeing Rust Vecs.
+            if !chunk.mesh.vbo_id.is_null() {
+                // rlUnloadVertexArray/Buffer are inside UnloadMesh in raylib; we
+                // mimic safe GPU-only unload by calling UnloadMesh after nulling
+                // CPU pointers it would free.
+            }
+            let mut m = chunk.mesh;
+            m.vertices = std::ptr::null_mut();
+            m.texcoords = std::ptr::null_mut();
+            m.normals = std::ptr::null_mut();
+            m.colors = std::ptr::null_mut();
+            m.indices = std::ptr::null_mut();
+            m.tangents = std::ptr::null_mut();
+            m.texcoords2 = std::ptr::null_mut();
+            m.anim_vertices = std::ptr::null_mut();
+            m.anim_normals = std::ptr::null_mut();
+            m.bone_ids = std::ptr::null_mut();
+            m.bone_weights = std::ptr::null_mut();
+            m.bone_matrices = std::ptr::null_mut();
+            UnloadMesh(m);
+            drop(ManuallyDrop::into_inner(chunk.vertices));
+            drop(ManuallyDrop::into_inner(chunk.texcoords));
+            drop(ManuallyDrop::into_inner(chunk.normals));
+            drop(ManuallyDrop::into_inner(chunk.colors));
+            drop(ManuallyDrop::into_inner(chunk.indices));
+        }
+        UnloadMaterial(self.material);
+        UnloadTexture(self.texture);
     }
 }
 
 unsafe fn draw_terrain(terrain: &TerrainView) {
-    if terrain.cubes.is_empty() {
+    if terrain.chunks.is_empty() {
         return;
     }
-    let mean_y = terrain.cubes.iter().map(|cube| cube.y).sum::<f32>() / terrain.cubes.len() as f32;
     let camera = Camera3D {
-        camera_type: 0, // CAMERA_PERSPECTIVE
-        position: Vector3 { x: 8.0, y: mean_y + 18.0, z: 26.0 },
-        target: Vector3 { x: 8.0, y: mean_y, z: 8.0 },
+        camera_type: 0,
+        position: Vector3 { x: 8.0, y: 90.0, z: 28.0 },
+        target: Vector3 { x: 8.0, y: 64.0, z: 8.0 },
         up: Vector3 { x: 0.0, y: 1.0, z: 0.0 },
         fov: 60.0,
         projection: 0,
         near_plane: 0.1,
-        far_plane: 256.0,
+        far_plane: 512.0,
     };
     BeginMode3D(camera);
-    for cube in &terrain.cubes {
-        DrawCube(
-            Vector3 { x: cube.x, y: cube.y, z: cube.z },
-            1.0,
-            1.0,
-            1.0,
-            block_color(cube.block),
-        );
+    for chunk in &terrain.chunks {
+        DrawMesh(chunk.mesh, terrain.material, Matrix::identity());
     }
     EndMode3D();
 }
@@ -251,6 +453,7 @@ pub fn run() -> c_int {
 
             let seed = crate::worldgen_bridge::current_seed();
             if terrain.seed != seed {
+                terrain.unload();
                 terrain = TerrainView::new(seed);
             }
 
@@ -291,6 +494,7 @@ pub fn run() -> c_int {
         }
         crate::events::emit("lifecycle_disable", &[]);
         let _ = crate::settings::flush();
+        terrain.unload();
         drop(lua_vm);
         crate::audio::close_for_android();
         CloseWindow();
