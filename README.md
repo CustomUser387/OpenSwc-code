@@ -1,14 +1,17 @@
-Что уже сделал
-Java-часть апк полностью декомпилировал dex 1 в 1 через JADX в recovered/jadx_1to1 и recovered/java_full/sources вышло 102 файла разобрал smali и ресурсы через apktool все 102 класса успешно компилируются в android/app/src/main/java.
-Ассеты и Lua вытащил все 1336 ассетов из апк байт в байт Восстановил 5 луа модулей  они нормально парсятся на Lua 5.4.9 плюс сгенерировал 145 биндингов g.
-Native ABI все 10 из 10 экспортов (nativeOn* и ANativeActivity_onCreate) полностью четко работают под arm64-v8a и armeabi-v7a
-Оригинальный .so по libmegacraftpe.so пока сделан только статический анализ (ELFзаголовки секции динамические символы и строки лежат в recovered/native_analysis/)Полноценной декомпиляции самого C++-движка ещё нет и не уверен что будет я хочу спать
-Clean room порт (Rust + Lua + raylib)уже работают окно и рендер террейн на greedy-mesh чанки 3x3, смена дня туман и дождь готовы передвижение и коллизии игрока сохранения (NBT/Anvil/JSON) базовый UI с виджетами/окнами и обработкой нажатий звук через sounds.json а также реестр сущностей с временными боксами вместо моделей
-Сеть (частично) реализованы (спижжены)RakNet offline/reliable/batch.
- Для Java 340 готовы handshake login status и основной набор play-пакетов (вход, чат, список игроков, чанки, изменение блоков и block entity, keepalive, телепорт, время, точка спавна, сложность, способности, здоровье, респавн, предмет в руке, опыт, статусы и спавн/движение/удаление сущностей, анимации, эффекты, звуки и т.д. фух устал печатать для Bedrock 113 пока только базовый кусок play-протокола
-Статус ну типо все 94 хост-теста проходят build_all собирался без ошибок по экспортам (10/10) и ассетам (1336/1336) полное совпадение такто все четко а вот
-Что еще я буду делать
-C++-движок полностью декомпилировать и перенести 1 в 1 движок, 3D-часть и RakNet из libmegacraftpe.so если будет время достать шифрование для Bedrock (signed JWT, ECDH, AES-CFB8) и Java-версии, а также сборку фрагментированных (split) пакетов в RakNet наверное в скором времени
-протоколы я тоже достану оставшуюся массу пакетов для Java и Bedrock нормальную работу инвентаря окон tile entities боёвки и состояний респавна незнаю нахуя но ладно
-мобы хрюшки и анимки сейчас вместо них заглушки так как хорайзен не хочет давать оригиналы ужс
-ну дцмаю стоит довести до ума шейдеры интерфейс мобильное управление/тач и общее поведение игры (понятно что собрать апк байт в байт уже не выйдет) както так есть что есть
+﻿## Что перенесено/сделано
+
+- **Java APK**: полный 1:1 декомпиль dex через JADX в ecovered/jadx_1to1 и ecovered/java_full/sources (102 файла); apktool smali/resources; 102 компилируемых Java-класса в ndroid/app/src/main/java.
+- **Assets/Lua**: 1336 ассетов байт-в-байт из APK; 5 Lua-модулей восстановлены, парсятся Lua 5.4.9; 145 g.* биндингов сгенерированы.
+- **Native ABI**: 10/10 экспортов совпадают на arm64-v8a/armeabi-v7a (
+ativeOn* + ANativeActivity_onCreate).
+- **Оригинальный .so**: только статический анализ (ELF headers/sections/dynamic symbols/strings) в ecovered/native_analysis/ - полной декомпиляции C++ движка нет.
+- **Clean-room порт (Rust+Lua+raylib)**: окно/рендер, greedy-mesh terrain, 3x3 чанки, день/туман/дождь, движение/коллизии игрока, save/NBT/Anvil/JSON, UI/widgets/windows/pointer input, аудио через sounds.json, registry сущностей + placeholder-боксы.
+- **Сеть (частично)**: RakNet offline/reliable/batch; Java 340 handshake/login/status и play-подмножество (join/chat/player list/chunks/block changes/update block entity/keepalive/teleport/time/spawn pos/difficulty/abilities/health/respawn/held item/xp/entity status/game state/spawn/move/destroy/head rotation/attach/passengers/animation/velocity/collect/equipment/effects/named+sound effect/use bed/camera/cooldown/playerlist header/combat event). Bedrock 113 - ограниченный play subset. Host tests 95/95, build_all ранее зелёный; экспорт 10/10, assets 1336/1336.
+
+## Что осталось
+
+- Полный C++ движок/3D/RakNet из libmegacraftpe.so не декомпилирован и не перенесён 1:1.
+- Крипто/шифрование: Bedrock signed JWT/ECDH/AES-CFB8, encrypted Java, split RakNet reliable reassembly.
+- Полный геймплей протоколов: остальная масса Java/Bedrock пакетов, семантика инвентаря/окон/tile entities/combat/respawn-state.
+- Мобы/модели/анимации/AI: оригиналы заблокированы (Horizon c9dd1c5... 404), сейчас только placeholder.
+- Паритет: полный shader/UI/mobile controls/touch, поведение оригинала; byte-for-byte APK невозможен.

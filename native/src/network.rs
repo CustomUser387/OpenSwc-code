@@ -276,6 +276,21 @@ pub enum PlayEvent {
     Camera {
         camera_id: i32,
     },
+    SetCooldown {
+        item_id: i32,
+        ticks: i32,
+    },
+    PlayerListHeader {
+        header: String,
+        footer: String,
+    },
+    CombatEvent {
+        event: i32,
+        duration: i32,
+        player_id: i32,
+        entity_id: i32,
+        message: String,
+    },
     Disconnect {
         reason: String,
     },
@@ -1146,6 +1161,18 @@ fn java_play_session(
             Some(0x39) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let camera_id = jp::parse_camera(&body)?;
                 publish(generation, PlayEvent::Camera { camera_id });
+            }
+            Some(0x17) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (item_id, ticks) = jp::parse_set_cooldown(&body)?;
+                publish(generation, PlayEvent::SetCooldown { item_id, ticks });
+            }
+            Some(0x4a) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (header, footer) = jp::parse_playerlist_header(&body)?;
+                publish(generation, PlayEvent::PlayerListHeader { header, footer });
+            }
+            Some(0x2d) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (event, duration, player_id, entity_id, message) = jp::parse_combat_event(&body)?;
+                publish(generation, PlayEvent::CombatEvent { event, duration, player_id, entity_id, message });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
@@ -3527,6 +3554,8 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
+
+
 
 
 

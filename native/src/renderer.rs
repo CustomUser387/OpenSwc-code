@@ -1338,6 +1338,36 @@ fn pump_network(terrain: &mut TerrainView) {
                     &[("camera_id", crate::events::Field::Number(camera_id as f64))],
                 );
             }
+            PlayEvent::SetCooldown { item_id, ticks } => {
+                crate::events::emit(
+                    "item_cooldown",
+                    &[
+                        ("item_id", crate::events::Field::Number(item_id as f64)),
+                        ("ticks", crate::events::Field::Number(ticks as f64)),
+                    ],
+                );
+            }
+            PlayEvent::PlayerListHeader { header, footer } => {
+                crate::events::emit(
+                    "playerlist_header",
+                    &[
+                        ("header", crate::events::Field::from(header.as_str())),
+                        ("footer", crate::events::Field::from(footer.as_str())),
+                    ],
+                );
+            }
+            PlayEvent::CombatEvent { event, duration, player_id, entity_id, message } => {
+                crate::events::emit(
+                    "combat_event",
+                    &[
+                        ("event", crate::events::Field::Number(event as f64)),
+                        ("duration", crate::events::Field::Number(duration as f64)),
+                        ("player_id", crate::events::Field::Number(player_id as f64)),
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("message", crate::events::Field::from(message.as_str())),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",
@@ -1501,6 +1531,7 @@ pub fn run() -> c_int {
     }
     0
 }
+
 
 
 

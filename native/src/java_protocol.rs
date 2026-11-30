@@ -850,6 +850,48 @@ pub fn parse_camera(body: &[u8]) -> Result<i32, String> {
     Ok(cursor.varint()?)
 }
 
+/// Parse `Set Cooldown` (0x17).
+pub fn parse_set_cooldown(body: &[u8]) -> Result<(i32, i32), String> {
+    check_id(body, 0x17, "set cooldown")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let item_id = cursor.varint()?;
+    let ticks = cursor.varint()?;
+    Ok((item_id, ticks))
+}
+
+/// Parse `Player List Header/Footer` (0x4A).
+pub fn parse_playerlist_header(body: &[u8]) -> Result<(String, String), String> {
+    check_id(body, 0x4a, "playerlist header")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let header = cursor.string()?;
+    let footer = cursor.string()?;
+    Ok((header, footer))
+}
+
+/// Parse `Combat Event` (0x2D). Returns (event, duration, player_id, entity_id, message).
+pub fn parse_combat_event(body: &[u8]) -> Result<(i32, i32, i32, i32, String), String> {
+    check_id(body, 0x2d, "combat event")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let event = cursor.varint()?;
+    let mut duration = 0;
+    let mut player_id = 0;
+    let mut entity_id = 0;
+    let mut message = String::new();
+    match event {
+        1 => {
+            duration = cursor.varint()?;
+            entity_id = cursor.i32()?;
+        }
+        2 => {
+            player_id = cursor.varint()?;
+            entity_id = cursor.i32()?;
+            message = cursor.string()?;
+        }
+        _ => {}
+    }
+    Ok((event, duration, player_id, entity_id, message))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1262,7 +1304,33 @@ mod tests {
         cam.extend_from_slice(&encode_varint(42));
         assert_eq!(parse_camera(&cam).expect("cam"), 42);
     }
+
+    #[test]
+    fn cooldown_header_and_combat_decode() {
+        let mut cd = vec![0x17];
+        cd.extend_from_slice(&encode_varint(100));
+        cd.extend_from_slice(&encode_varint(20));
+        assert_eq!(parse_set_cooldown(&cd).expect("cd"), (100, 20));
+
+        let mut hdr = vec![0x4a];
+        hdr.extend_from_slice(&encode_varint("hi".len() as i32));
+        hdr.extend_from_slice(b"hi");
+        hdr.extend_from_slice(&encode_varint("bye".len() as i32));
+        hdr.extend_from_slice(b"bye");
+        assert_eq!(parse_playerlist_header(&hdr).expect("hdr"), ("hi".into(), "bye".into()));
+
+        let mut combat = vec![0x2d];
+        combat.extend_from_slice(&encode_varint(2));
+        combat.extend_from_slice(&encode_varint(5)); // player id
+        combat.extend_from_slice(&7i32.to_be_bytes()); // entity id
+        combat.extend_from_slice(&encode_varint("dead".len() as i32));
+        combat.extend_from_slice(b"dead");
+        let (event, dur, pid, eid, msg) = parse_combat_event(&combat).expect("combat");
+        assert_eq!((event, dur, pid, eid, msg.as_str()), (2, 0, 5, 7, "dead"));
+    }
 }
+
+
 
 
 

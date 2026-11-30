@@ -461,3 +461,9 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Use Bed  x30, Camera  x39.
 - Network emits PlayEvent::UseBed/Camera; renderer emits entity_use_bed, camera_set.
 - Host tests: 94/94 pass. build_all not rerun in this slice yet.
+
+## 2026-11-30 - Java 340 cooldown/header/combat (P6)
+
+- Added Java 340 decoders/tests: Set Cooldown  x17, Player List Header/Footer  x4A, Combat Event  x2D.
+- Network emits PlayEvent variants; renderer emits item_cooldown, playerlist_header, combat_event.
+- Host tests: 95/95 pass. build_all not rerun in this slice yet.
