@@ -237,9 +237,10 @@
   `LoadMaterialDefault`/diffuse texture (point filter). CPU mesh vectors are
   kept alive with `ManuallyDrop` and freed after GPU-only `UnloadMesh`; no extra
   dynamic exports added.
-- This is **culled face meshing**, not full greedy meshing. Shipped terrain
-  shaders (`terrain_compat`, `render_lights.glsl`) and structure/save decoration
-  are still not integrated into the render path.
+- Greedy face meshing implemented in `terrain_render.rs` (axis-sweep mask merge),
+  reducing quad count; keeps atlas-safe UVs (per-quad stretch) and texcoords2 repeat.
+  Shipped terrain shaders (`terrain_compat`, `render_lights.glsl`) still not wired
+  into render path; structure/save decoration is now meshed via WorldChunk.
 - Full `tools/build_all.ps1` rerun after the renderer change: host tests **44/44**,
   both native libs build, Gradle `assembleDebug` succeeds, exports **10/10** on
   both ABIs with no extras, Lua **5/5**, signed parity APK assembled, assets

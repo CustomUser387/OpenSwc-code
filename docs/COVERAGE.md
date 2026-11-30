@@ -12,7 +12,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 | Lua mod API | Yes (~1 180 lines) | VM + `g.*` surface | Five modules run in a statically linked Lua 5.4.9 VM; all **145** `g.*` functions (including dynamic `g[kind].register`) are generated into `native/src/game_bindings_generated.rs`. Audio, network, saves, events, chat, settings/storage, toasts and a minimal entity registry now have real behaviour behind that surface; remaining calls are shape-correct stubs. |
 | JNI surface | Yes (9 signatures) | Yes | 10/10 dynamic exports (9 JNI + NativeActivity), no extras, both ABIs |
 | NativeActivity entry point | Yes (NDK header) | Yes | Rust-owned `ANativeActivity_onCreate`, C lifecycle shim with no-op callbacks |
-| Renderer (GLES) | raylib 5.5 identified from strings | Window + meshed chunk render | `native/vendor/raylib` (zlib) statically linked with hidden visibility; Android `android_main` → Rust engine callback builds a runtime block atlas from local assets, uploads culled face meshes, and draws generated chunks with `DrawMesh`/material textures plus localized menu/chat/toast HUD. Greedy meshing, shipped terrain shaders/lights, structure/save decoration, and mob visuals are still pending. |
+| Renderer (GLES) | raylib 5.5 identified from strings | Window + meshed chunk render | `native/vendor/raylib` (zlib) statically linked with hidden visibility; Android `android_main` → Rust engine callback builds a runtime block atlas from local assets, greedy-meshes generated WorldChunks (including structure/save decoration), and draws them with `DrawMesh`/material textures plus localized menu/chat/toast HUD. Atlas-safe UV stretching on merged quads and shipped terrain shaders/lights/mob visuals are still pending. |
 | World generation | Upstream pin vendored | Compiled + rendered | `native/vendor/worldgen` (mc-rs b3430d8) is a path dependency; `worldgen_bridge` now exposes deterministic world-space surface cubes consumed by the renderer and tested on the host. |
 | Structures / prefabs | Upstream pins vendored | Loader compiled | Cuberite 7fd3fa5c prefabs staged in `native/vendor/cuberite`; `structures.rs` parses 14 cubesets / 191 pieces and decorates generated chunks deterministically. Horizon c9dd1c5 returns HTTP 404. |
 | Mobs / gameplay | Upstream pin unavailable | Minimal registry | `entities.rs` keeps stable IDs, position/rotation/scale, health, visibility, names and arbitrary options for `g.entities.*`, `g.world.spawnMob/dropItem/getEntities`. No Horizon AI, animations or models were recovered; `HORIZON_MOBS_UPSTREAM.txt` was in the missing ZIP. |
@@ -43,8 +43,7 @@ interface exists; "missing" means it still lives only inside the original `.so`.
 
 ## What would move the needle most
 
-1. Replace culled face meshing with greedy meshing, integrate shipped
-   terrain shaders/lights and prefab/save decoration into the render path.
+1. Improve greedy mesh UV tiling (atlas tiling shader or per-tile atlas) and integrate shipped terrain shaders/lights. Mob visuals remain blocked by missing Horizon/assets.
 2. Continue live socket work from status probes to full login/join: encrypted
    Java sessions, RakNet connected control messages and game packet batches.
 3. Finish the JADX repair pass using the smali as ground truth and verify Gradle

@@ -155,6 +155,7 @@ struct ChunkRender {
     mesh: Mesh,
     vertices: ManuallyDrop<Vec<f32>>,
     texcoords: ManuallyDrop<Vec<f32>>,
+    texcoords2: ManuallyDrop<Vec<f32>>,
     normals: ManuallyDrop<Vec<f32>>,
     colors: ManuallyDrop<Vec<u8>>,
     indices: ManuallyDrop<Vec<u16>>,
@@ -260,16 +261,18 @@ unsafe fn upload_chunk_mesh(data: ChunkMeshData) -> Option<ChunkRender> {
     mesh.triangle_count = (data.indices.len() / 3) as c_int;
     let mut vertices = ManuallyDrop::new(data.vertices);
     let mut texcoords = ManuallyDrop::new(data.texcoords);
+    let mut texcoords2 = ManuallyDrop::new(data.texcoords2);
     let mut normals = ManuallyDrop::new(data.normals);
     let mut colors = ManuallyDrop::new(data.colors);
     let mut indices = ManuallyDrop::new(data.indices);
     mesh.vertices = vertices.as_mut_ptr();
     mesh.texcoords = texcoords.as_mut_ptr();
+    mesh.texcoords2 = texcoords2.as_mut_ptr();
     mesh.normals = normals.as_mut_ptr();
     mesh.colors = colors.as_mut_ptr();
     mesh.indices = indices.as_mut_ptr();
     UploadMesh(&mut mesh, false);
-    Some(ChunkRender { mesh, vertices, texcoords, normals, colors, indices })
+    Some(ChunkRender { mesh, vertices, texcoords, texcoords2, normals, colors, indices })
 }
 
 impl TerrainView {
@@ -303,11 +306,11 @@ impl TerrainView {
             let mut m = chunk.mesh;
             m.vertices = std::ptr::null_mut();
             m.texcoords = std::ptr::null_mut();
+            m.texcoords2 = std::ptr::null_mut();
             m.normals = std::ptr::null_mut();
             m.colors = std::ptr::null_mut();
             m.indices = std::ptr::null_mut();
             m.tangents = std::ptr::null_mut();
-            m.texcoords2 = std::ptr::null_mut();
             m.anim_vertices = std::ptr::null_mut();
             m.anim_normals = std::ptr::null_mut();
             m.bone_ids = std::ptr::null_mut();
@@ -316,6 +319,7 @@ impl TerrainView {
             UnloadMesh(m);
             drop(ManuallyDrop::into_inner(chunk.vertices));
             drop(ManuallyDrop::into_inner(chunk.texcoords));
+            drop(ManuallyDrop::into_inner(chunk.texcoords2));
             drop(ManuallyDrop::into_inner(chunk.normals));
             drop(ManuallyDrop::into_inner(chunk.colors));
             drop(ManuallyDrop::into_inner(chunk.indices));
