@@ -120,6 +120,70 @@ impl<'a> Cursor<'a> {
         Ok(i64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes")))
     }
 
+    fn slot(&mut self) -> Result<Option<(i16, u8, i16)>, String> {
+        let item_id = self.i16()?;
+        if item_id < 0 {
+            return Ok(None);
+        }
+        let count = self.u8()?;
+        let damage = self.i16()?;
+        let _nbt = self.nbt()?;
+        Ok(Some((item_id, count, damage)))
+    }
+
+    fn nbt(&mut self) -> Result<(), String> {
+        let tag = self.u8()?;
+        if tag == 0 {
+            return Ok(());
+        }
+        let name_len = self.i16()? as usize;
+        self.take(name_len)?;
+        self.skip_nbt_payload(tag)
+    }
+
+    fn skip_nbt_payload(&mut self, tag: u8) -> Result<(), String> {
+        match tag {
+            1 => { self.take(1)?; }
+            2 => { self.take(2)?; }
+            3 => { self.take(4)?; }
+            4 => { self.take(8)?; }
+            5 => { self.take(4)?; }
+            6 => { self.take(8)?; }
+            7 => {
+                let len = self.i32()? as usize;
+                self.take(len)?;
+            }
+            8 => {
+                let len = self.i16()? as usize;
+                self.take(len)?;
+            }
+            9 => {
+                let item_tag = self.u8()?;
+                let len = self.i32()? as usize;
+                for _ in 0..len {
+                    self.skip_nbt_payload(item_tag)?;
+                }
+            }
+            10 => loop {
+                let child_tag = self.u8()?;
+                if child_tag == 0 { break; }
+                let name_len = self.i16()? as usize;
+                self.take(name_len)?;
+                self.skip_nbt_payload(child_tag)?;
+            },
+            11 => {
+                let len = self.i32()? as usize;
+                self.take(len.checked_mul(4).ok_or("nbt int array overflow")?)?;
+            }
+            12 => {
+                let len = self.i32()? as usize;
+                self.take(len.checked_mul(8).ok_or("nbt long array overflow")?)?;
+            }
+            _ => return Err(format!("unsupported NBT tag {tag} in slot")),
+        }
+        Ok(())
+    }
+
     fn f32(&mut self) -> Result<f32, String> {
         Ok(f32::from_bits(self.take(4)?.try_into().map(u32::from_be_bytes).expect("4 bytes")))
     }
@@ -704,6 +768,65 @@ pub fn parse_collect_item(body: &[u8]) -> Result<(i32, i32, i32), String> {
     Ok((collected_entity_id, collector_entity_id, count))
 }
 
+/// Parse `Entity Equipment` (0x3F).
+pub fn parse_entity_equipment(body: &[u8]) -> Result<(i32, i32, Option<(i16, u8, i16)>), String> {
+    check_id(body, 0x3f, "entity equipment")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let slot = cursor.varint()?;
+    let item = cursor.slot()?;
+    Ok((entity_id, slot, item))
+}
+
+/// Parse `Entity Effect` (0x4F).
+pub fn parse_entity_effect(body: &[u8]) -> Result<(i32, i8, i8, i32, bool), String> {
+    check_id(body, 0x4f, "entity effect")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let effect_id = cursor.u8()? as i8;
+    let amplifier = cursor.u8()? as i8;
+    let duration = cursor.varint()?;
+    let flags = cursor.u8()?;
+    Ok((entity_id, effect_id, amplifier, duration, (flags & 0x20) == 0))
+}
+
+/// Parse `Remove Entity Effect` (0x33).
+pub fn parse_remove_entity_effect(body: &[u8]) -> Result<(i32, i8), String> {
+    check_id(body, 0x33, "remove entity effect")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let effect_id = cursor.u8()? as i8;
+    Ok((entity_id, effect_id))
+}
+
+/// Parse `Named Sound Effect` (0x19).
+pub fn parse_named_sound_effect(body: &[u8]) -> Result<(String, i32, f64, f64, f64, f32, f32), String> {
+    check_id(body, 0x19, "named sound effect")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let name = cursor.string()?;
+    let _category = cursor.varint()?;
+    let x = cursor.i32()? as f64 / 8.0;
+    let y = cursor.i32()? as f64 / 8.0;
+    let z = cursor.i32()? as f64 / 8.0;
+    let volume = cursor.f32()?;
+    let pitch = cursor.f32()?;
+    Ok((name, _category, x, y, z, volume, pitch))
+}
+
+/// Parse `Sound Effect` (0x49).
+pub fn parse_sound_effect(body: &[u8]) -> Result<(i32, i32, f64, f64, f64, f32, f32), String> {
+    check_id(body, 0x49, "sound effect")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let sound_id = cursor.varint()?;
+    let category = cursor.varint()?;
+    let x = cursor.i32()? as f64 / 8.0;
+    let y = cursor.i32()? as f64 / 8.0;
+    let z = cursor.i32()? as f64 / 8.0;
+    let volume = cursor.f32()?;
+    let pitch = cursor.f32()?;
+    Ok((sound_id, category, x, y, z, volume, pitch))
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1058,6 +1181,55 @@ mod tests {
         collect.extend_from_slice(&encode_varint(3));
         assert_eq!(parse_collect_item(&collect).expect("collect"), (20, 21, 3));
     }
+
+    #[test]
+    fn equipment_effect_and_sound_decode() {
+        let mut equip = vec![0x3f];
+        equip.extend_from_slice(&encode_varint(5));
+        equip.extend_from_slice(&encode_varint(0));
+        equip.extend_from_slice(&1i16.to_be_bytes()); // stone
+        equip.push(2); // count
+        equip.extend_from_slice(&0i16.to_be_bytes()); // damage
+        equip.push(0); // no nbt
+        let (id, slot, item) = parse_entity_equipment(&equip).expect("equip");
+        assert_eq!(id, 5);
+        assert_eq!(slot, 0);
+        assert_eq!(item, Some((1, 2, 0)));
+
+        let mut effect = vec![0x4f];
+        effect.extend_from_slice(&encode_varint(5));
+        effect.push(1); // speed
+        effect.push(2); // amplifier
+        effect.extend_from_slice(&encode_varint(200));
+        effect.push(0); // particles visible
+        let (id, eff, amp, dur, show) = parse_entity_effect(&effect).expect("effect");
+        assert_eq!((id, eff, amp, dur, show), (5, 1, 2, 200, true));
+
+        let mut remove = vec![0x33];
+        remove.extend_from_slice(&encode_varint(5));
+        remove.push(1);
+        assert_eq!(parse_remove_entity_effect(&remove).expect("remove"), (5, 1));
+
+        let mut sound = vec![0x19];
+        sound.extend_from_slice(&encode_varint("minecraft:block.stone.break".len() as i32));
+        sound.extend_from_slice(b"minecraft:block.stone.break");
+        sound.extend_from_slice(&encode_varint(0));
+        sound.extend_from_slice(&(8i32 * 8).to_be_bytes());
+        sound.extend_from_slice(&(64i32 * 8).to_be_bytes());
+        sound.extend_from_slice(&(8i32 * 8).to_be_bytes());
+        sound.extend_from_slice(&1.0f32.to_be_bytes());
+        sound.extend_from_slice(&1.0f32.to_be_bytes());
+        let (name, _cat, x, y, z, vol, pitch) = parse_named_sound_effect(&sound).expect("sound");
+        assert_eq!(name, "minecraft:block.stone.break");
+        assert!((x - 8.0).abs() < 0.001);
+        assert!((y - 64.0).abs() < 0.001);
+        assert!((z - 8.0).abs() < 0.001);
+        assert!((vol - 1.0).abs() < 0.001);
+        assert!((pitch - 1.0).abs() < 0.001);
+    }
 }
+
+
+
 
 

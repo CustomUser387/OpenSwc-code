@@ -1257,6 +1257,70 @@ fn pump_network(terrain: &mut TerrainView) {
                     ],
                 );
             }
+            PlayEvent::EntityEquipment { entity_id, slot, item } => {
+                let (item_id, count, damage) = item.unwrap_or((-1, 0, 0));
+                crate::events::emit(
+                    "entity_equipment",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("slot", crate::events::Field::Number(slot as f64)),
+                        ("item_id", crate::events::Field::Number(item_id as f64)),
+                        ("count", crate::events::Field::Number(count as f64)),
+                        ("damage", crate::events::Field::Number(damage as f64)),
+                    ],
+                );
+            }
+            PlayEvent::EntityEffect { entity_id, effect_id, amplifier, duration, show_particles } => {
+                crate::events::emit(
+                    "entity_effect",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("effect_id", crate::events::Field::Number(effect_id as f64)),
+                        ("amplifier", crate::events::Field::Number(amplifier as f64)),
+                        ("duration", crate::events::Field::Number(duration as f64)),
+                        ("show_particles", crate::events::Field::Bool(show_particles)),
+                    ],
+                );
+            }
+            PlayEvent::RemoveEntityEffect { entity_id, effect_id } => {
+                crate::events::emit(
+                    "entity_effect_remove",
+                    &[
+                        ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                        ("effect_id", crate::events::Field::Number(effect_id as f64)),
+                    ],
+                );
+            }
+            PlayEvent::NamedSound { name, category, x, y, z, volume, pitch } => {
+                let id = format!("named:{}", name.replace(':', "_"));
+                let _ = crate::audio::play(&id, volume, pitch, false);
+                crate::events::emit(
+                    "sound_effect",
+                    &[
+                        ("name", crate::events::Field::from(name.as_str())),
+                        ("category", crate::events::Field::Number(category as f64)),
+                        ("x", crate::events::Field::Number(x)),
+                        ("y", crate::events::Field::Number(y)),
+                        ("z", crate::events::Field::Number(z)),
+                        ("volume", crate::events::Field::Number(volume as f64)),
+                        ("pitch", crate::events::Field::Number(pitch as f64)),
+                    ],
+                );
+            }
+            PlayEvent::SoundEffect { sound_id, category, x, y, z, volume, pitch } => {
+                crate::events::emit(
+                    "sound_effect",
+                    &[
+                        ("sound_id", crate::events::Field::Number(sound_id as f64)),
+                        ("category", crate::events::Field::Number(category as f64)),
+                        ("x", crate::events::Field::Number(x)),
+                        ("y", crate::events::Field::Number(y)),
+                        ("z", crate::events::Field::Number(z)),
+                        ("volume", crate::events::Field::Number(volume as f64)),
+                        ("pitch", crate::events::Field::Number(pitch as f64)),
+                    ],
+                );
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",
@@ -1420,4 +1484,5 @@ pub fn run() -> c_int {
     }
     0
 }
+
 

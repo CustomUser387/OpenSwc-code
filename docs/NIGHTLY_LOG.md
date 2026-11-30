@@ -449,3 +449,9 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Animation  x06, Entity Velocity  x3E, Collect Item  x4B.
 - Network emits PlayEvent variants and renderer emits entity_animation, entity_velocity, item_collect.
 - Host tests: 92/92 pass. build_all not rerun in this slice yet.
+
+## 2026-11-30 - Java 340 equipment/effect/sound (P6)
+
+- Added Java 340 decoders/tests: Entity Equipment  x3F, Entity Effect  x4F, Remove Entity Effect  x33, Named Sound Effect  x19, Sound Effect  x49; added minimal slot/NBT skip helpers in decoder cursor.
+- Network emits PlayEvent variants; renderer emits entity_equipment, entity_effect, entity_effect_remove, sound_effect (named sound also attempts best-effort local audio by id).
+- Host tests: 93/93 pass. build_all not rerun in this slice yet.

@@ -233,6 +233,40 @@ pub enum PlayEvent {
         collector_entity_id: i32,
         count: i32,
     },
+    EntityEquipment {
+        entity_id: i32,
+        slot: i32,
+        item: Option<(i16, u8, i16)>,
+    },
+    EntityEffect {
+        entity_id: i32,
+        effect_id: i8,
+        amplifier: i8,
+        duration: i32,
+        show_particles: bool,
+    },
+    RemoveEntityEffect {
+        entity_id: i32,
+        effect_id: i8,
+    },
+    NamedSound {
+        name: String,
+        category: i32,
+        x: f64,
+        y: f64,
+        z: f64,
+        volume: f32,
+        pitch: f32,
+    },
+    SoundEffect {
+        sound_id: i32,
+        category: i32,
+        x: f64,
+        y: f64,
+        z: f64,
+        volume: f32,
+        pitch: f32,
+    },
     Disconnect {
         reason: String,
     },
@@ -1075,6 +1109,26 @@ fn java_play_session(
             Some(0x4b) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (collected_entity_id, collector_entity_id, count) = jp::parse_collect_item(&body)?;
                 publish(generation, PlayEvent::CollectItem { collected_entity_id, collector_entity_id, count });
+            }
+            Some(0x3f) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, slot, item) = jp::parse_entity_equipment(&body)?;
+                publish(generation, PlayEvent::EntityEquipment { entity_id, slot, item });
+            }
+            Some(0x4f) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, effect_id, amplifier, duration, show_particles) = jp::parse_entity_effect(&body)?;
+                publish(generation, PlayEvent::EntityEffect { entity_id, effect_id, amplifier, duration, show_particles });
+            }
+            Some(0x33) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (entity_id, effect_id) = jp::parse_remove_entity_effect(&body)?;
+                publish(generation, PlayEvent::RemoveEntityEffect { entity_id, effect_id });
+            }
+            Some(0x19) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (name, category, x, y, z, volume, pitch) = jp::parse_named_sound_effect(&body)?;
+                publish(generation, PlayEvent::NamedSound { name, category, x, y, z, volume, pitch });
+            }
+            Some(0x49) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (sound_id, category, x, y, z, volume, pitch) = jp::parse_sound_effect(&body)?;
+                publish(generation, PlayEvent::SoundEffect { sound_id, category, x, y, z, volume, pitch });
             }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
@@ -3456,5 +3510,7 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerJoin { name, .. } if name == "Bob")));
     }
 }
+
+
 
 
