@@ -230,7 +230,7 @@ struct ChunkRender {
 
 struct TerrainView {
     seed: i64,
-    chunks: Vec<ChunkRender>,
+    chunks: Vec<(i32, i32, ChunkRender)>,
     material: Material,
     texture: Texture,
     shader: Shader,
@@ -359,13 +359,13 @@ impl TerrainView {
         }
         let generator = WorldGen::new(seed);
         let mut chunks = Vec::new();
-        for x in 0..1 {
-            for z in 0..1 {
-                let chunk = generator.generate(x, z);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let chunk = generator.generate(cx, cz);
                 let world_chunk = crate::save::WorldChunk::from_generated_with_seed(chunk, seed);
                 let data = mesh_world_chunk(&world_chunk, &atlas);
                 if let Some(render) = upload_chunk_mesh(data) {
-                    chunks.push(render);
+                    chunks.push((cx, cz, render));
                 }
             }
         }

@@ -246,7 +246,7 @@
   both ABIs with no extras, Lua **5/5**, signed parity APK assembled, assets
   **1336/1336** byte-identical. String coverage remains a tracked metric
   (arm64 2265/25048 shared, 9.0%; armv7 2212/29995 shared, 7.4% in this run).
-  Structure/save decoration feeds rendered chunks; custom normal+tiling terrain shader active; full terrain_compat/render_lights parity pending.
+  Structure/save decoration feeds rendered chunks; custom normal+tiling terrain shader active; 3x3 chunk render area. full terrain_compat/render_lights parity pending.
 
 ### Current next actions
 
