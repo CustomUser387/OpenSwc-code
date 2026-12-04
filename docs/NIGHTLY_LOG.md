@@ -490,3 +490,7 @@ ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_r
 - Added Java 340 decoders/tests: Block Break Animation  x08, World Event  x21.
 - Network emits PlayEvent variants; renderer emits lock_break_animation, world_event.
 - Host tests: 99/99 pass. build_all still needs a clean rerun from correct script path in this shell.
+## 2026-12-04 - Java 340 play disconnect parser (P6)
+
+- Added Java 340 play-state disconnect parser parse_play_disconnect (0x1A) + test; network now publishes disconnect event before returning error.
+- Host tests: 100/100 pass after flaky rerun. Full build_all rerun in progress.

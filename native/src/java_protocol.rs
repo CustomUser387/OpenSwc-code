@@ -1045,6 +1045,13 @@ pub fn parse_world_event(body: &[u8]) -> Result<(i32, i32, i32, i32, i32, bool),
     Ok((effect_id, x, y, z, data, global))
 }
 
+/// Parse play-state `Disconnect` (0x1A).
+pub fn parse_play_disconnect(body: &[u8]) -> Result<String, String> {
+    check_id(body, 0x1a, "disconnect")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    cursor.string()
+}
+
 /// Encode a serverbound `Teleport Confirm` (0x00).
 pub fn teleport_confirm(id: i32) -> Vec<u8> {
     let mut out = vec![0x00];
@@ -1561,6 +1568,14 @@ mod tests {
         evt.push(1);
         let (effect, x, y, z, data, global) = parse_world_event(&evt).expect("event");
         assert_eq!((effect, x, y, z, data, global), (2001, 1, 2, 3, 12, true));
+    }
+
+    #[test]
+    fn play_disconnect_decode() {
+        let mut pkt = vec![0x1a];
+        pkt.extend_from_slice(&encode_varint("bye".len() as i32));
+        pkt.extend_from_slice(b"bye");
+        assert_eq!(parse_play_disconnect(&pkt).expect("dc"), "bye");
     }
 }
 

@@ -6,7 +6,7 @@
 ativeOn* + ANativeActivity_onCreate).
 - **Оригинальный .so**: только статический анализ (ELF headers/sections/dynamic symbols/strings) в ecovered/native_analysis/ - полной декомпиляции C++ движка нет.
 - **Clean-room порт (Rust+Lua+raylib)**: окно/рендер, greedy-mesh terrain, 3x3 чанки, день/туман/дождь, движение/коллизии игрока, save/NBT/Anvil/JSON, UI/widgets/windows/pointer input, аудио через sounds.json, registry сущностей + placeholder-боксы.
-- **Сеть (частично)**: RakNet offline/reliable/batch; Java 340 handshake/login/status и play-подмножество (join/chat/player list/chunks/block changes/update block entity/keepalive/teleport/time/spawn pos/difficulty/abilities/health/respawn/held item/xp/entity status/game state/spawn/move/destroy/head rotation/attach/passengers/animation/velocity/collect/equipment/effects/named+sound effect/use bed/camera/cooldown/playerlist header/combat event/title/world border/windows/block action/block break/world event). Bedrock 113 - ограниченный play subset. Host tests 99/99, build_all ранее зелёный; экспорт 10/10, assets 1336/1336.
+- **Сеть (частично)**: RakNet offline/reliable/batch; Java 340 handshake/login/status и play-подмножество (join/chat/player list/chunks/block changes/update block entity/keepalive/teleport/time/spawn pos/difficulty/abilities/health/respawn/held item/xp/entity status/game state/spawn/move/destroy/head rotation/attach/passengers/animation/velocity/collect/equipment/effects/named+sound effect/use bed/camera/cooldown/playerlist header/combat event/title/world border/windows/block action/block break/world event/play disconnect). Bedrock 113 - ограниченный play subset. Host tests 100/100, build_all ранее зелёный; экспорт 10/10, assets 1336/1336.
 
 ## Что осталось
 

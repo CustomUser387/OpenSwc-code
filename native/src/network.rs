@@ -1063,7 +1063,9 @@ fn java_play_session(
                 publish(generation, PlayEvent::Chat { sender: String::new(), message });
             }
             Some(0x1a) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
-                return Err(format!("Java server disconnected: {}", parse_java_disconnect(&body)?));
+                let reason = jp::parse_play_disconnect(&body).unwrap_or_else(|_| "Java disconnect".to_owned());
+                publish(generation, PlayEvent::Disconnect { reason: reason.clone() });
+                return Err(reason);
             }
             Some(0x2e) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let delta = jp::parse_player_list(&body, session.protocol)?;
