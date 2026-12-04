@@ -502,3 +502,12 @@
 - Full `tools/build_all.ps1` rerun green after this slice: 102/102 host tests, 10/10 exports on both ABIs, 5/5 Lua modules, 1336/1336 byte-identical assets, Gradle debug APK built and parity APK signed.
 - Named-sound regressions fixed by routing playback through `crate::audio::engine()` with positional falloff; the Android build no longer fails on the old `audio::play` helper.
 - Still unclaimed: Bedrock signed JWT/ECDH/AES-CFB8, encrypted Java sessions, split RakNet reliable reassembly, semantic block-entity/inventory/combat behavior, original mob visuals/AI, full shader/UI/mobile parity.
+
+
+## 2026-12-04 - Java 340 boss bar/particle/properties/vehicle (P6)
+
+- Added Java 340 decoders/tests: Boss Bar (0x0C), Particle (0x22), Entity Properties (0x4E), Vehicle Move (0x29).
+- Boss Bar merges only the fields named by its action; Particle derives the 1.12.2 trailing VarInt argument count from the particle id (iconcrack 2, blockcrack/blockdust/fallingdust 1); Entity Properties keeps attribute keys, values and modifier UUIDs.
+- Network emits oss_bar, particle, entity_properties, ehicle_move; renderer forwards them to the event bus.
+- Host tests: 103/103 pass. Full 	ools/build_all.ps1 green: 10/10 exports both ABIs, 5/5 Lua modules, 1336/1336 assets, Gradle debug and signed parity APKs built.
+- Still unclaimed: Bedrock signed JWT/ECDH/AES-CFB8, encrypted Java sessions, split RakNet reliable reassembly, semantic block-entity/inventory/combat behavior, original mob visuals/AI, full shader/UI/mobile parity.

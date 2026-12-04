@@ -1485,6 +1485,43 @@ fn pump_network(terrain: &mut TerrainView) {
                     ("motion_z", crate::events::Field::Number(motion[2] as f64)),
                 ]);
             }
+            PlayEvent::BossBar { uuid, action, title, health, color, division, flags } => {
+                crate::events::emit("boss_bar", &[
+                    ("uuid", crate::events::Field::from(uuid.as_str())),
+                    ("action", crate::events::Field::Number(action as f64)),
+                    ("title", crate::events::Field::from(title.as_str())),
+                    ("health", crate::events::Field::Number(health as f64)),
+                    ("color", crate::events::Field::Number(color as f64)),
+                    ("division", crate::events::Field::Number(division as f64)),
+                    ("flags", crate::events::Field::Number(flags as f64)),
+                ]);
+            }
+            PlayEvent::Particle { particle_id, long_distance, x, y, z, count } => {
+                crate::events::emit("particle", &[
+                    ("particle_id", crate::events::Field::Number(particle_id as f64)),
+                    ("long_distance", crate::events::Field::Bool(long_distance)),
+                    ("x", crate::events::Field::Number(x as f64)),
+                    ("y", crate::events::Field::Number(y as f64)),
+                    ("z", crate::events::Field::Number(z as f64)),
+                    ("count", crate::events::Field::Number(count as f64)),
+                ]);
+            }
+            PlayEvent::EntityProperties { entity_id, properties, modifiers } => {
+                crate::events::emit("entity_properties", &[
+                    ("entity_id", crate::events::Field::Number(entity_id as f64)),
+                    ("properties", crate::events::Field::Number(properties as f64)),
+                    ("modifiers", crate::events::Field::Number(modifiers as f64)),
+                ]);
+            }
+            PlayEvent::VehicleMove { x, y, z, yaw, pitch } => {
+                crate::events::emit("vehicle_move", &[
+                    ("x", crate::events::Field::Number(x)),
+                    ("y", crate::events::Field::Number(y)),
+                    ("z", crate::events::Field::Number(z)),
+                    ("yaw", crate::events::Field::Number(yaw as f64)),
+                    ("pitch", crate::events::Field::Number(pitch as f64)),
+                ]);
+            }
             PlayEvent::Disconnect { reason } => {
                 crate::events::emit(
                     "network_disconnect",

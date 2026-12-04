@@ -93,6 +93,59 @@ pub struct Explosion {
     pub motion: (f32, f32, f32),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct BossBar {
+    pub uuid: String,
+    pub action: i32,
+    pub title: String,
+    pub health: f32,
+    pub color: i32,
+    pub division: i32,
+    pub flags: u8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Particle {
+    pub particle_id: i32,
+    pub long_distance: bool,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub offset: (f32, f32, f32),
+    pub data: f32,
+    pub count: i32,
+    pub arguments: Vec<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityModifier {
+    pub uuid: String,
+    pub amount: f64,
+    pub operation: i8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityProperty {
+    pub key: String,
+    pub value: f64,
+    pub modifiers: Vec<EntityModifier>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityProperties {
+    pub entity_id: i32,
+    pub properties: Vec<EntityProperty>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleMove {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
 struct Cursor<'a> {
     data: &'a [u8],
     offset: usize,
@@ -1166,6 +1219,106 @@ pub fn parse_window_property(body: &[u8]) -> Result<(u8, i16, i16), String> {
     Ok((cursor.u8()?, cursor.i16()?, cursor.i16()?))
 }
 
+/// Parse `Boss Bar` (0x0C). Fields are only present for the matching action;
+/// untouched fields stay at their neutral defaults so callers can merge updates.
+pub fn parse_boss_bar(body: &[u8]) -> Result<BossBar, String> {
+    check_id(body, 0x0c, "boss bar")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let uuid = cursor.uuid()?;
+    let action = cursor.varint()?;
+    let mut title = String::new();
+    let mut health = 0.0f32;
+    let mut color = 0i32;
+    let mut division = 0i32;
+    let mut flags = 0u8;
+    match action {
+        0 => {
+            title = cursor.string()?;
+            health = cursor.f32()?;
+            color = cursor.varint()?;
+            division = cursor.varint()?;
+            flags = cursor.u8()?;
+        }
+        2 => {
+            health = cursor.f32()?;
+        }
+        3 => {
+            title = cursor.string()?;
+        }
+        4 => {
+            color = cursor.varint()?;
+            division = cursor.varint()?;
+        }
+        5 => {
+            flags = cursor.u8()?;
+        }
+        _ => {}
+    }
+    Ok(BossBar { uuid, action, title, health, color, division, flags })
+}
+
+/// Parse `Particle` (0x22). Protocol 340 derives the trailing VarInt argument
+/// count from the particle id: iconcrack (36) has two, blockcrack/blockdust/
+/// fallingdust (37/38/46) have one, and every other particle has none.
+pub fn parse_particle(body: &[u8]) -> Result<Particle, String> {
+    check_id(body, 0x22, "particle")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let particle_id = cursor.i32()?;
+    let long_distance = cursor.bool()?;
+    let x = cursor.f32()?;
+    let y = cursor.f32()?;
+    let z = cursor.f32()?;
+    let offset = (cursor.f32()?, cursor.f32()?, cursor.f32()?);
+    let data = cursor.f32()?;
+    let count = cursor.i32()?;
+    let argument_count = match particle_id {
+        36 => 2,
+        37 | 38 | 46 => 1,
+        _ => 0,
+    };
+    let mut arguments = Vec::with_capacity(argument_count);
+    for _ in 0..argument_count {
+        arguments.push(cursor.varint()?);
+    }
+    Ok(Particle { particle_id, long_distance, x, y, z, offset, data, count, arguments })
+}
+
+/// Parse `Entity Properties` (0x4E). Attribute keys and modifier UUIDs are kept
+/// verbatim; gameplay effects are not simulated here.
+pub fn parse_entity_properties(body: &[u8]) -> Result<EntityProperties, String> {
+    check_id(body, 0x4e, "entity properties")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let entity_id = cursor.varint()?;
+    let count = cursor.i32()?.max(0) as usize;
+    let mut properties = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        let key = cursor.string()?;
+        let value = cursor.f64()?;
+        let modifier_count = cursor.varint()?.max(0) as usize;
+        let mut modifiers = Vec::with_capacity(modifier_count.min(256));
+        for _ in 0..modifier_count {
+            let uuid = cursor.uuid()?;
+            let amount = cursor.f64()?;
+            let operation = cursor.u8()? as i8;
+            modifiers.push(EntityModifier { uuid, amount, operation });
+        }
+        properties.push(EntityProperty { key, value, modifiers });
+    }
+    Ok(EntityProperties { entity_id, properties })
+}
+
+/// Parse `Vehicle Move` (0x29, clientbound): absolute vehicle position and look.
+pub fn parse_vehicle_move(body: &[u8]) -> Result<VehicleMove, String> {
+    check_id(body, 0x29, "vehicle move")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let x = cursor.f64()?;
+    let y = cursor.f64()?;
+    let z = cursor.f64()?;
+    let yaw = cursor.f32()?;
+    let pitch = cursor.f32()?;
+    Ok(VehicleMove { x, y, z, yaw, pitch })
+}
+
 /// Parse play-state `Disconnect` (0x1A).
 pub fn parse_play_disconnect(body: &[u8]) -> Result<String, String> {
     check_id(body, 0x1a, "disconnect")?;
@@ -1772,6 +1925,92 @@ mod tests {
         property.extend_from_slice(&3i16.to_be_bytes());
         property.extend_from_slice(&300i16.to_be_bytes());
         assert_eq!(parse_window_property(&property).expect("property"), (2, 3, 300));
+    }
+
+    #[test]
+    fn boss_bar_particle_properties_and_vehicle_decode() {
+        let mut boss = vec![0x0c];
+        boss.extend(0..16u8);
+        boss.extend_from_slice(&encode_varint(0));
+        boss.extend_from_slice(&encode_varint(4));
+        boss.extend_from_slice(b"Boss");
+        boss.extend_from_slice(&0.75f32.to_be_bytes());
+        boss.extend_from_slice(&encode_varint(2));
+        boss.extend_from_slice(&encode_varint(1));
+        boss.push(0x01);
+        let boss = parse_boss_bar(&boss).expect("boss bar");
+        assert_eq!(boss.action, 0);
+        assert_eq!(boss.uuid, "000102030405060708090a0b0c0d0e0f");
+        assert_eq!(boss.title, "Boss");
+        assert!((boss.health - 0.75).abs() < 0.001);
+        assert_eq!((boss.color, boss.division, boss.flags), (2, 1, 1));
+
+        let mut health = vec![0x0c];
+        health.extend(0..16u8);
+        health.extend_from_slice(&encode_varint(2));
+        health.extend_from_slice(&0.5f32.to_be_bytes());
+        let health = parse_boss_bar(&health).expect("boss health");
+        assert_eq!(health.action, 2);
+        assert!((health.health - 0.5).abs() < 0.001);
+        assert!(health.title.is_empty());
+
+        let mut particle = vec![0x22];
+        particle.extend_from_slice(&36i32.to_be_bytes());
+        particle.push(1);
+        particle.extend_from_slice(&1.0f32.to_be_bytes());
+        particle.extend_from_slice(&2.0f32.to_be_bytes());
+        particle.extend_from_slice(&3.0f32.to_be_bytes());
+        particle.extend_from_slice(&0.1f32.to_be_bytes());
+        particle.extend_from_slice(&0.2f32.to_be_bytes());
+        particle.extend_from_slice(&0.3f32.to_be_bytes());
+        particle.extend_from_slice(&0.4f32.to_be_bytes());
+        particle.extend_from_slice(&8i32.to_be_bytes());
+        particle.extend_from_slice(&encode_varint(5));
+        particle.extend_from_slice(&encode_varint(9));
+        let particle = parse_particle(&particle).expect("particle");
+        assert_eq!(particle.particle_id, 36);
+        assert!(particle.long_distance);
+        assert_eq!((particle.x, particle.y, particle.z), (1.0, 2.0, 3.0));
+        assert_eq!(particle.offset, (0.1, 0.2, 0.3));
+        assert_eq!(particle.count, 8);
+        assert_eq!(particle.arguments, vec![5, 9]);
+
+        let mut plain = vec![0x22];
+        plain.extend_from_slice(&0i32.to_be_bytes());
+        plain.push(0);
+        plain.extend_from_slice(&[0u8; 28]);
+        plain.extend_from_slice(&4i32.to_be_bytes());
+        let plain = parse_particle(&plain).expect("plain particle");
+        assert!(plain.arguments.is_empty());
+
+        let mut props = vec![0x4e];
+        props.extend_from_slice(&encode_varint(12));
+        props.extend_from_slice(&1i32.to_be_bytes());
+        props.extend_from_slice(&encode_varint(17));
+        props.extend_from_slice(b"generic.maxHealth");
+        props.extend_from_slice(&20.0f64.to_be_bytes());
+        props.extend_from_slice(&encode_varint(1));
+        props.extend(0..16u8);
+        props.extend_from_slice(&4.0f64.to_be_bytes());
+        props.push(0);
+        let props = parse_entity_properties(&props).expect("entity properties");
+        assert_eq!(props.entity_id, 12);
+        assert_eq!(props.properties.len(), 1);
+        assert_eq!(props.properties[0].key, "generic.maxHealth");
+        assert_eq!(props.properties[0].value, 20.0);
+        assert_eq!(props.properties[0].modifiers.len(), 1);
+        assert_eq!(props.properties[0].modifiers[0].amount, 4.0);
+        assert_eq!(props.properties[0].modifiers[0].operation, 0);
+
+        let mut vehicle = vec![0x29];
+        vehicle.extend_from_slice(&10.5f64.to_be_bytes());
+        vehicle.extend_from_slice(&64.0f64.to_be_bytes());
+        vehicle.extend_from_slice(&(-3.25f64).to_be_bytes());
+        vehicle.extend_from_slice(&90.0f32.to_be_bytes());
+        vehicle.extend_from_slice(&(-15.0f32).to_be_bytes());
+        let vehicle = parse_vehicle_move(&vehicle).expect("vehicle move");
+        assert_eq!((vehicle.x, vehicle.y, vehicle.z), (10.5, 64.0, -3.25));
+        assert_eq!((vehicle.yaw, vehicle.pitch), (90.0, -15.0));
     }
 }
 

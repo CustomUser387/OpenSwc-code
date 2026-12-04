@@ -368,6 +368,35 @@ pub enum PlayEvent {
         records: usize,
         motion: [f32; 3],
     },
+    BossBar {
+        uuid: String,
+        action: i32,
+        title: String,
+        health: f32,
+        color: i32,
+        division: i32,
+        flags: u8,
+    },
+    Particle {
+        particle_id: i32,
+        long_distance: bool,
+        x: f32,
+        y: f32,
+        z: f32,
+        count: i32,
+    },
+    EntityProperties {
+        entity_id: i32,
+        properties: usize,
+        modifiers: usize,
+    },
+    VehicleMove {
+        x: f64,
+        y: f64,
+        z: f64,
+        yaw: f32,
+        pitch: f32,
+    },
     Disconnect {
         reason: String,
     },
@@ -1108,6 +1137,60 @@ fn java_play_session(
                         strength: explosion.strength,
                         records: explosion.records.len(),
                         motion: [explosion.motion.0, explosion.motion.1, explosion.motion.2],
+                    },
+                );
+            }
+            Some(0x0c) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let bar = jp::parse_boss_bar(&body)?;
+                publish(
+                    generation,
+                    PlayEvent::BossBar {
+                        uuid: bar.uuid,
+                        action: bar.action,
+                        title: bar.title,
+                        health: bar.health,
+                        color: bar.color,
+                        division: bar.division,
+                        flags: bar.flags,
+                    },
+                );
+            }
+            Some(0x22) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let particle = jp::parse_particle(&body)?;
+                publish(
+                    generation,
+                    PlayEvent::Particle {
+                        particle_id: particle.particle_id,
+                        long_distance: particle.long_distance,
+                        x: particle.x,
+                        y: particle.y,
+                        z: particle.z,
+                        count: particle.count,
+                    },
+                );
+            }
+            Some(0x4e) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let properties = jp::parse_entity_properties(&body)?;
+                let modifier_count = properties.properties.iter().map(|p| p.modifiers.len()).sum();
+                publish(
+                    generation,
+                    PlayEvent::EntityProperties {
+                        entity_id: properties.entity_id,
+                        properties: properties.properties.len(),
+                        modifiers: modifier_count,
+                    },
+                );
+            }
+            Some(0x29) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let vehicle = jp::parse_vehicle_move(&body)?;
+                publish(
+                    generation,
+                    PlayEvent::VehicleMove {
+                        x: vehicle.x,
+                        y: vehicle.y,
+                        z: vehicle.z,
+                        yaw: vehicle.yaw,
+                        pitch: vehicle.pitch,
                     },
                 );
             }
