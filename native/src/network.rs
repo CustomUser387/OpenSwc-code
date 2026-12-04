@@ -327,6 +327,11 @@ pub enum PlayEvent {
         window_id: u8,
         count: usize,
     },
+    WindowProperty {
+        window_id: u8,
+        property: i16,
+        value: i16,
+    },
     ConfirmTransaction {
         window_id: i8,
         action: i16,
@@ -354,6 +359,14 @@ pub enum PlayEvent {
         z: i32,
         data: i32,
         global: bool,
+    },
+    Explosion {
+        x: f32,
+        y: f32,
+        z: f32,
+        strength: f32,
+        records: usize,
+        motion: [f32; 3],
     },
     Disconnect {
         reason: String,
@@ -1084,6 +1097,20 @@ fn java_play_session(
                 let (x, z) = jp::parse_unload_chunk(&body)?;
                 unload_remote_chunk(generation, x, z);
             }
+            Some(0x1c) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let explosion = jp::parse_explosion(&body)?;
+                publish(
+                    generation,
+                    PlayEvent::Explosion {
+                        x: explosion.x,
+                        y: explosion.y,
+                        z: explosion.z,
+                        strength: explosion.strength,
+                        records: explosion.records.len(),
+                        motion: [explosion.motion.0, explosion.motion.1, explosion.motion.2],
+                    },
+                );
+            }
             Some(0x0b) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 apply_block_change(generation, jp::parse_block_change(&body)?);
             }
@@ -1264,6 +1291,10 @@ fn java_play_session(
                 let (window_id, count) = jp::parse_window_items(&body)?;
                 publish(generation, PlayEvent::WindowItems { window_id, count });
             }
+            Some(0x15) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                let (window_id, property, value) = jp::parse_window_property(&body)?;
+                publish(generation, PlayEvent::WindowProperty { window_id, property, value });
+            }
             Some(0x11) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 let (window_id, action, accepted) = jp::parse_confirm_transaction(&body)?;
                 publish(generation, PlayEvent::ConfirmTransaction { window_id, action, accepted });
@@ -1280,8 +1311,20 @@ fn java_play_session(
                 let (effect_id, x, y, z, data, global) = jp::parse_world_event(&body)?;
                 publish(generation, PlayEvent::WorldEvent { effect_id, x, y, z, data, global });
             }
+            Some(0x00) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                spawn_remote_entity(generation, jp::parse_spawn_object(&body)?);
+            }
+            Some(0x01) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                spawn_remote_entity(generation, jp::parse_spawn_experience_orb(&body)?);
+            }
+            Some(0x02) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                spawn_remote_entity(generation, jp::parse_spawn_global_entity(&body)?);
+            }
             Some(0x03) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_mob(&body)?);
+            }
+            Some(0x04) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
+                spawn_remote_entity(generation, jp::parse_spawn_painting(&body)?);
             }
             Some(0x05) if session.protocol == JAVA_PROTOCOL_1_12_2 => {
                 spawn_remote_entity(generation, jp::parse_spawn_player(&body)?);
@@ -3521,6 +3564,18 @@ mod tests {
             spawn.push(128);
             stream.write_all(&java_packet(&spawn)).expect("spawn player");
 
+            let mut object = vec![0x00];
+            object.extend_from_slice(&encode_varint(100));
+            object.extend_from_slice(&[2u8; 16]);
+            object.push(70); // item frame/object registry type
+            object.extend_from_slice(&20.0f64.to_be_bytes());
+            object.extend_from_slice(&66.0f64.to_be_bytes());
+            object.extend_from_slice(&9.0f64.to_be_bytes());
+            object.push(0);
+            object.push(0);
+            object.extend_from_slice(&0i32.to_be_bytes());
+            stream.write_all(&java_packet(&object)).expect("spawn object");
+
             let mut time = vec![0x47];
             time.extend_from_slice(&1000i64.to_be_bytes());
             time.extend_from_slice(&6000i64.to_be_bytes());
@@ -3567,6 +3622,7 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, PlayEvent::Chunk { x: 3, z: -4 })));
         assert!(events.iter().any(|event| matches!(event, PlayEvent::PlayerPosition { teleport_id: 3, .. })));
         assert!(events.iter().any(|event| matches!(event, PlayEvent::EntitySpawn { id: 99, .. })));
+        assert!(events.iter().any(|event| matches!(event, PlayEvent::EntitySpawn { id: 100, .. })));
         assert!(events.iter().any(|event| matches!(event, PlayEvent::TimeUpdate { time_of_day: 6000, .. })));
         // Let the worker flush queued replies before invalidating its
         // generation; otherwise it can exit before writing them.

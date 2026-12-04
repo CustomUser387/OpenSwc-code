@@ -1307,6 +1307,12 @@ mod tests {
         use crate::lua_vm::LuaVm;
         use std::collections::BTreeMap;
 
+        let _world_guard = crate::save::WORLD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _network_guard = crate::network::NETWORK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::save::clear_block_entities();
         crate::save::set_block_entity(
             4,

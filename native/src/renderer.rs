@@ -1293,7 +1293,14 @@ fn pump_network(terrain: &mut TerrainView) {
             }
             PlayEvent::NamedSound { name, category, x, y, z, volume, pitch } => {
                 let id = format!("named:{}", name.replace(':', "_"));
-                let _ = crate::audio::play(&id, volume, pitch, false);
+                let mut options = crate::audio::PlayOptions::new();
+                options.volume = volume;
+                options.pitch = pitch;
+                options.position = Some([x as f32, y as f32, z as f32]);
+                options.max_distance = 64.0;
+                if let Ok(mut engine) = crate::audio::engine().lock() {
+                    let _ = engine.play(&id, &options);
+                }
                 crate::events::emit(
                     "sound_effect",
                     &[
@@ -1423,6 +1430,13 @@ fn pump_network(terrain: &mut TerrainView) {
                     ("count", crate::events::Field::Number(count as f64)),
                 ]);
             }
+            PlayEvent::WindowProperty { window_id, property, value } => {
+                crate::events::emit("window_property", &[
+                    ("window_id", crate::events::Field::Number(window_id as f64)),
+                    ("property", crate::events::Field::Number(property as f64)),
+                    ("value", crate::events::Field::Number(value as f64)),
+                ]);
+            }
             PlayEvent::ConfirmTransaction { window_id, action, accepted } => {
                 crate::events::emit("window_confirm", &[
                     ("window_id", crate::events::Field::Number(window_id as f64)),
@@ -1457,6 +1471,18 @@ fn pump_network(terrain: &mut TerrainView) {
                     ("z", crate::events::Field::Number(z as f64)),
                     ("data", crate::events::Field::Number(data as f64)),
                     ("global", crate::events::Field::Bool(global)),
+                ]);
+            }
+            PlayEvent::Explosion { x, y, z, strength, records, motion } => {
+                crate::events::emit("explosion", &[
+                    ("x", crate::events::Field::Number(x as f64)),
+                    ("y", crate::events::Field::Number(y as f64)),
+                    ("z", crate::events::Field::Number(z as f64)),
+                    ("strength", crate::events::Field::Number(strength as f64)),
+                    ("records", crate::events::Field::Number(records as f64)),
+                    ("motion_x", crate::events::Field::Number(motion[0] as f64)),
+                    ("motion_y", crate::events::Field::Number(motion[1] as f64)),
+                    ("motion_z", crate::events::Field::Number(motion[2] as f64)),
                 ]);
             }
             PlayEvent::Disconnect { reason } => {

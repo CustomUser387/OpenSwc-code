@@ -1109,6 +1109,10 @@ mod tests {
 
     #[test]
     fn block_entities_round_trip_and_clear_by_chunk() {
+        let _guard = WORLD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _network_guard = crate::network::NETWORK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_block_entities();
         let tag = Nbt::Compound(BTreeMap::from([
             ("id".to_owned(), Nbt::String("minecraft:chest".to_owned())),

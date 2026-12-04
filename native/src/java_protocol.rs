@@ -83,6 +83,16 @@ pub struct EntityTeleport {
     pub pitch: f32,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Explosion {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub strength: f32,
+    pub records: Vec<(i8, i8, i8)>,
+    pub motion: (f32, f32, f32),
+}
+
 struct Cursor<'a> {
     data: &'a [u8],
     offset: usize,
@@ -553,6 +563,92 @@ pub fn parse_spawn_mob(body: &[u8]) -> Result<SpawnEntity, String> {
     let _velocity_y = cursor.i16()?;
     let _velocity_z = cursor.i16()?;
     Ok(SpawnEntity { id, uuid, kind: format!("mob:{kind_id}"), x, y, z, yaw, pitch })
+}
+
+/// Parse `Spawn Object` (0x00). The object registry byte is kept verbatim and
+/// the optional velocity is validated but not simulated here.
+pub fn parse_spawn_object(body: &[u8]) -> Result<SpawnEntity, String> {
+    check_id(body, 0x00, "spawn object")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let uuid = cursor.uuid()?;
+    let kind_id = cursor.u8()?;
+    let x = cursor.f64()?;
+    let y = cursor.f64()?;
+    let z = cursor.f64()?;
+    let pitch = cursor.u8()? as f32 * 360.0 / 256.0 - 180.0;
+    let yaw = cursor.u8()? as f32 * 360.0 / 256.0;
+    let data = cursor.i32()?;
+    if data > 0 {
+        let _velocity_x = cursor.i16()?;
+        let _velocity_y = cursor.i16()?;
+        let _velocity_z = cursor.i16()?;
+    }
+    Ok(SpawnEntity { id, uuid, kind: format!("object:{kind_id}"), x, y, z, yaw, pitch })
+}
+
+/// Parse `Spawn Experience Orb` (0x01).
+pub fn parse_spawn_experience_orb(body: &[u8]) -> Result<SpawnEntity, String> {
+    check_id(body, 0x01, "spawn experience orb")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let x = cursor.f64()?;
+    let y = cursor.f64()?;
+    let z = cursor.f64()?;
+    let _count = cursor.i16()?;
+    Ok(SpawnEntity {
+        id,
+        uuid: String::new(),
+        kind: "xp_orb".to_owned(),
+        x,
+        y,
+        z,
+        yaw: 0.0,
+        pitch: 0.0,
+    })
+}
+
+/// Parse `Spawn Global Entity` (0x02), used by 1.12.2 for lightning bolts.
+pub fn parse_spawn_global_entity(body: &[u8]) -> Result<SpawnEntity, String> {
+    check_id(body, 0x02, "spawn global entity")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let kind_id = cursor.u8()?;
+    let x = cursor.f64()?;
+    let y = cursor.f64()?;
+    let z = cursor.f64()?;
+    Ok(SpawnEntity {
+        id,
+        uuid: String::new(),
+        kind: format!("global:{kind_id}"),
+        x,
+        y,
+        z,
+        yaw: 0.0,
+        pitch: 0.0,
+    })
+}
+
+/// Parse `Spawn Painting` (0x04). The painting title is kept as the entity kind
+/// so callers can identify the artwork; rendering stays a generic placeholder.
+pub fn parse_spawn_painting(body: &[u8]) -> Result<SpawnEntity, String> {
+    check_id(body, 0x04, "spawn painting")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let id = cursor.varint()? as i64;
+    let uuid = cursor.uuid()?;
+    let title = cursor.string()?;
+    let (x, y, z) = read_position(&mut cursor)?;
+    let direction = cursor.u8()?;
+    Ok(SpawnEntity {
+        id,
+        uuid,
+        kind: format!("painting:{title}"),
+        x: x as f64 + 0.5,
+        y: y as f64 + 0.5,
+        z: z as f64 + 0.5,
+        yaw: direction as f32 * 90.0,
+        pitch: 0.0,
+    })
 }
 
 /// Parse `Entity Relative Move` (0x26).
@@ -1043,6 +1139,31 @@ pub fn parse_world_event(body: &[u8]) -> Result<(i32, i32, i32, i32, i32, bool),
     let data = cursor.i32()?;
     let global = cursor.bool()?;
     Ok((effect_id, x, y, z, data, global))
+}
+
+/// Parse `Explosion` (0x1C).
+pub fn parse_explosion(body: &[u8]) -> Result<Explosion, String> {
+    check_id(body, 0x1c, "explosion")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    let x = cursor.f32()?;
+    let y = cursor.f32()?;
+    let z = cursor.f32()?;
+    let strength = cursor.f32()?;
+    let count = cursor.i32()?.max(0) as usize;
+    let mut records = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let record = cursor.take(3)?;
+        records.push((record[0] as i8, record[1] as i8, record[2] as i8));
+    }
+    let motion = (cursor.f32()?, cursor.f32()?, cursor.f32()?);
+    Ok(Explosion { x, y, z, strength, records, motion })
+}
+
+/// Parse `Window Property` (0x15).
+pub fn parse_window_property(body: &[u8]) -> Result<(u8, i16, i16), String> {
+    check_id(body, 0x15, "window property")?;
+    let mut cursor = Cursor::new(&body[1..]);
+    Ok((cursor.u8()?, cursor.i16()?, cursor.i16()?))
 }
 
 /// Parse play-state `Disconnect` (0x1A).
@@ -1576,6 +1697,81 @@ mod tests {
         pkt.extend_from_slice(&encode_varint("bye".len() as i32));
         pkt.extend_from_slice(b"bye");
         assert_eq!(parse_play_disconnect(&pkt).expect("dc"), "bye");
+    }
+
+    #[test]
+    fn spawn_object_orb_global_and_painting_decode() {
+        let mut object = vec![0x00];
+        object.extend_from_slice(&encode_varint(7));
+        object.extend(0..16u8);
+        object.push(2); // object type
+        object.extend_from_slice(&1.5f64.to_be_bytes());
+        object.extend_from_slice(&2.5f64.to_be_bytes());
+        object.extend_from_slice(&3.5f64.to_be_bytes());
+        object.push(64); // pitch
+        object.push(128); // yaw
+        object.extend_from_slice(&0i32.to_be_bytes());
+        let spawned = parse_spawn_object(&object).expect("object");
+        assert_eq!(spawned.id, 7);
+        assert_eq!(spawned.kind, "object:2");
+        assert_eq!((spawned.x, spawned.y, spawned.z), (1.5, 2.5, 3.5));
+        assert!((spawned.yaw - 180.0).abs() < 0.001);
+        assert!((spawned.pitch + 90.0).abs() < 0.001);
+
+        let mut orb = vec![0x01];
+        orb.extend_from_slice(&encode_varint(8));
+        orb.extend_from_slice(&4.0f64.to_be_bytes());
+        orb.extend_from_slice(&5.0f64.to_be_bytes());
+        orb.extend_from_slice(&6.0f64.to_be_bytes());
+        orb.extend_from_slice(&3i16.to_be_bytes());
+        let orb = parse_spawn_experience_orb(&orb).expect("orb");
+        assert_eq!(orb.kind, "xp_orb");
+        assert_eq!((orb.x, orb.y, orb.z), (4.0, 5.0, 6.0));
+
+        let mut global = vec![0x02];
+        global.extend_from_slice(&encode_varint(9));
+        global.push(1); // lightning bolt
+        global.extend_from_slice(&7.0f64.to_be_bytes());
+        global.extend_from_slice(&8.0f64.to_be_bytes());
+        global.extend_from_slice(&9.0f64.to_be_bytes());
+        let global = parse_spawn_global_entity(&global).expect("global");
+        assert_eq!(global.kind, "global:1");
+
+        let mut painting = vec![0x04];
+        painting.extend_from_slice(&encode_varint(10));
+        painting.extend(0..16u8);
+        painting.extend_from_slice(&encode_varint(5));
+        painting.extend_from_slice(b"kebab");
+        painting.extend_from_slice(&encode_position(11, 12, 13));
+        painting.push(2); // north
+        let painting = parse_spawn_painting(&painting).expect("painting");
+        assert_eq!(painting.kind, "painting:kebab");
+        assert_eq!((painting.x, painting.y, painting.z), (11.5, 12.5, 13.5));
+        assert!((painting.yaw - 180.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn explosion_and_window_property_decode() {
+        let mut explosion = vec![0x1c];
+        explosion.extend_from_slice(&1.0f32.to_be_bytes());
+        explosion.extend_from_slice(&2.0f32.to_be_bytes());
+        explosion.extend_from_slice(&3.0f32.to_be_bytes());
+        explosion.extend_from_slice(&4.0f32.to_be_bytes());
+        explosion.extend_from_slice(&2i32.to_be_bytes());
+        explosion.extend_from_slice(&[0, 1, 255, 10, 20, 30]);
+        explosion.extend_from_slice(&0.5f32.to_be_bytes());
+        explosion.extend_from_slice(&0.25f32.to_be_bytes());
+        explosion.extend_from_slice(&0.125f32.to_be_bytes());
+        let explosion = parse_explosion(&explosion).expect("explosion");
+        assert_eq!((explosion.x, explosion.y, explosion.z, explosion.strength), (1.0, 2.0, 3.0, 4.0));
+        assert_eq!(explosion.records, vec![(0, 1, -1), (10, 20, 30)]);
+        assert_eq!(explosion.motion, (0.5, 0.25, 0.125));
+
+        let mut property = vec![0x15];
+        property.push(2);
+        property.extend_from_slice(&3i16.to_be_bytes());
+        property.extend_from_slice(&300i16.to_be_bytes());
+        assert_eq!(parse_window_property(&property).expect("property"), (2, 3, 300));
     }
 }
 

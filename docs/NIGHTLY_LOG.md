@@ -411,7 +411,7 @@
 5. Port Horizon mob/structure data if a mirror of commit `c9dd1c5` is found.
 6. Run the fixed-seed emulator checklist and record fresh semantic comparisons.
 
-### 2026-11-30 — Bedrock protocol 113 play subset
+### 2026-11-30 â€” Bedrock protocol 113 play subset
 
 - Corrected Bedrock StartGame handling for protocol 113 / MCPE 1.1.5: `0x0b` now decodes runtime entity id from the second signed VarInt; a legacy 0x03 fixture parser is kept only for old tests/tools.
 - Added a Bedrock-specific cursor in `native/src/network.rs` (unsigned VarInt lengths, zigzag signed VarInts, little-endian scalars, bool/bytes/uuid/block pos) without changing Java string/VarInt semantics.
@@ -420,77 +420,85 @@
 - Host `cargo test --release`: **86/86** pass. Remaining gaps are unchanged/honest: signed Bedrock JWT/ECDH/AES-CFB8 encryption, encrypted Java sessions, complete Bedrock gameplay packets, semantic block-entity interpretation, split RakNet reassembly, original mob visuals, and full shipped shader parity.
 
 
-### 2026-11-30 — pointer input + Java play packet expansion
+### 2026-11-30 â€” pointer input + Java play packet expansion
 
 - Renderer now reads raylib touch/mouse edge input (GetTouchPointCount/GetMousePosition/IsMouseButtonPressed) and dispatches pointer presses to open window elements, HUD buttons, and menu items before drawing. ui::set_selected, widget selection helpers, and window/HUD activation-by-id keep event emission on the Lua-owning render thread.
-- Java protocol 340 live session decodes additional packets: Update Block Entity ( x09, stores generic NBT and emits lock_entity_load), Spawn Position ( x46), Server Difficulty ( x0D), and Player Abilities ( x2C, emitted as events). Existing chunk/block/entity/time/keepalive/movement handling unchanged.
+- Java protocol 340 live session decodes additional packets: Update Block Entity (0x09, stores generic NBT and emits block_entity_load), Spawn Position (0x46), Server Difficulty (0x0D), and Player Abilities (0x2C, emitted as events). Existing chunk/block/entity/time/keepalive/movement handling unchanged.
 - Added host codec tests for Update Block Entity and spawn/difficulty/abilities. Host suite: **88/88** pass.
 - Honest limits unchanged: no signed Bedrock/JWT/ECDH/AES-CFB8, no encrypted Java sessions, no complete Bedrock/Java gameplay coverage, no semantic tile entities, no original mob visuals/models/animations, no shipped shader parity. Horizon commit c9dd1c5d54cbec3b05a2372ad137a4f9c1425d21 still 404.
 
 ## 2026-11-30 - Java 340 player-state packets (P6)
 
-- Added clean-room Java 340 decoders in 
-ative/src/java_protocol.rs: Update Health  x41, Respawn  x35, Held Item Change clientbound  x3A, Set Experience  x40, with host tests.
-- 
-ative/src/network.rs queues new PlayEvents for these packets; Respawn updates stored dimension atomically before publish. No fake semantic gameplay/inventory/tile-entity behavior added.
-- 
-ative/src/renderer.rs emits Lua/event-bus notifications: player_health, player_respawn, held_item_change, player_experience.
+- Added clean-room Java 340 decoders in native/src/java_protocol.rs: Update Health 0x41, Respawn 0x35, Held Item Change clientbound 0x3A, Set Experience 0x40, with host tests.
+- native/src/network.rs queues new PlayEvents for these packets; Respawn updates stored dimension atomically before publish. No fake semantic gameplay/inventory/tile-entity behavior added.
+- native/src/renderer.rs emits Lua/event-bus notifications: player_health, player_respawn, held_item_change, player_experience.
 - Docs updated (COVERAGE.md, PARITY.md) to reflect the bounded subset and 89/89 host tests.
 - git remote set to https://github.com/CustomUser387/openSwc.git per user request; push attempted after verification.
 
 ## 2026-11-30 - Java 340 entity/meta packets (P6)
 
-- Added Java 340 decoders/tests: Entity Status  x1B, Change Game State  x1E, Entity Head Rotation  x36, Attach Entity  x3D, Set Passengers  x43.
+- Added Java 340 decoders/tests: Entity Status 0x1B, Change Game State 0x1E, Entity Head Rotation 0x36, Attach Entity 0x3D, Set Passengers 0x43.
 - Network emits PlayEvent variants and renderer emits entity_status, game_state_change, entity_head_rotation, entity_attach, entity_passengers.
 - Host tests: 91/91 pass. build_all not rerun in this slice yet.
 
 ## 2026-11-30 - Java 340 entity animation/velocity/collect (P6)
 
-- Added Java 340 decoders/tests: Animation  x06, Entity Velocity  x3E, Collect Item  x4B.
+- Added Java 340 decoders/tests: Animation 0x06, Entity Velocity 0x3E, Collect Item 0x4B.
 - Network emits PlayEvent variants and renderer emits entity_animation, entity_velocity, item_collect.
 - Host tests: 92/92 pass. build_all not rerun in this slice yet.
 
 ## 2026-11-30 - Java 340 equipment/effect/sound (P6)
 
-- Added Java 340 decoders/tests: Entity Equipment  x3F, Entity Effect  x4F, Remove Entity Effect  x33, Named Sound Effect  x19, Sound Effect  x49; added minimal slot/NBT skip helpers in decoder cursor.
+- Added Java 340 decoders/tests: Entity Equipment 0x3F, Entity Effect 0x4F, Remove Entity Effect 0x33, Named Sound Effect 0x19, Sound Effect 0x49; added minimal slot/NBT skip helpers in decoder cursor.
 - Network emits PlayEvent variants; renderer emits entity_equipment, entity_effect, entity_effect_remove, sound_effect (named sound also attempts best-effort local audio by id).
 - Host tests: 93/93 pass. build_all not rerun in this slice yet.
 
 ## 2026-11-30 - Java 340 use bed/camera (P6)
 
-- Added Java 340 decoders/tests: Use Bed  x30, Camera  x39.
+- Added Java 340 decoders/tests: Use Bed 0x30, Camera 0x39.
 - Network emits PlayEvent::UseBed/Camera; renderer emits entity_use_bed, camera_set.
 - Host tests: 94/94 pass. build_all not rerun in this slice yet.
 
 ## 2026-11-30 - Java 340 cooldown/header/combat (P6)
 
-- Added Java 340 decoders/tests: Set Cooldown  x17, Player List Header/Footer  x4A, Combat Event  x2D.
+- Added Java 340 decoders/tests: Set Cooldown 0x17, Player List Header/Footer 0x4A, Combat Event 0x2D.
 - Network emits PlayEvent variants; renderer emits item_cooldown, playerlist_header, combat_event.
 - Host tests: 95/95 pass. build_all not rerun in this slice yet.
 
 ## 2026-11-30 - Java 340 title/world border (P6)
 
-- Added Java 340 decoders/tests: Title  x48, World Border  x38; added cursor arlong.
-- Network emits PlayEvent variants; renderer emits 	itle, world_border.
+- Added Java 340 decoders/tests: Title 0x48, World Border 0x38; added cursor varlong.
+- Network emits PlayEvent variants; renderer emits title, world_border.
 - Host tests: 96/96 pass. build_all running in background from previous checkpoint attempt (will re-run if needed).
 
 ## 2026-11-30 - Java 340 window packets (P6)
 
-- Added Java 340 decoders/tests: Open Window  x13, Close Window  x12, Set Slot  x16, Window Items  x14, Confirm Transaction  x11.
+- Added Java 340 decoders/tests: Open Window 0x13, Close Window 0x12, Set Slot 0x16, Window Items 0x14, Confirm Transaction 0x11.
 - Network emits PlayEvent variants; renderer emits window_open/close/set_slot/items/confirm.
 - Host tests: 97/97 pass. build_all was restarted earlier but command path failed in this shell context; rerun needed via proper script path.
 
 ## 2026-11-30 - Java 340 block action/window follow-up (P6)
 
-- Added Java 340 decoder/test: Block Action  x0A. Window packet decoders from previous slice now covered by host test (97->98 total).
-- Network emits PlayEvent::BlockAction; renderer emits lock_action.
+- Added Java 340 decoder/test: Block Action 0x0A. Window packet decoders from previous slice now covered by host test (97->98 total).
+- Network emits PlayEvent::BlockAction; renderer emits block_action.
 - Host tests: 98/98 pass. build_all re-run attempts failed due shell path quoting in this environment; need a clean rerun from repo path.
 ## 2026-11-30 - Java 340 block break animation/world event (P6)
 
-- Added Java 340 decoders/tests: Block Break Animation  x08, World Event  x21.
-- Network emits PlayEvent variants; renderer emits lock_break_animation, world_event.
+- Added Java 340 decoders/tests: Block Break Animation 0x08, World Event 0x21.
+- Network emits PlayEvent variants; renderer emits block_break_animation, world_event.
 - Host tests: 99/99 pass. build_all still needs a clean rerun from correct script path in this shell.
 ## 2026-12-04 - Java 340 play disconnect parser (P6)
 
 - Added Java 340 play-state disconnect parser parse_play_disconnect (0x1A) + test; network now publishes disconnect event before returning error.
 - Host tests: 100/100 pass after flaky rerun. Full build_all rerun in progress.
+
+
+## 2026-12-04 - Java 340 spawn/effect/window packets (P6)
+
+- Added Java 340 decoders/tests: Spawn Object (0x00), Spawn Experience Orb (0x01), Spawn Global Entity (0x02), Spawn Painting (0x04), Explosion (0x1C), Window Property (0x15).
+- Network spawns object/orb/global/painting placeholders and emits `explosion`/`window_property`; named sounds now play through the audio engine with positional falloff.
+- Fixed test isolation between save/block-entity/network suites (shared WORLD/NETWORK locks); host tests 102/102 pass, three consecutive runs.
+- Restored the accidentally deleted `tools/` scripts from history (`30c2379^`).
+- Full `tools/build_all.ps1` rerun green after this slice: 102/102 host tests, 10/10 exports on both ABIs, 5/5 Lua modules, 1336/1336 byte-identical assets, Gradle debug APK built and parity APK signed.
+- Named-sound regressions fixed by routing playback through `crate::audio::engine()` with positional falloff; the Android build no longer fails on the old `audio::play` helper.
+- Still unclaimed: Bedrock signed JWT/ECDH/AES-CFB8, encrypted Java sessions, split RakNet reliable reassembly, semantic block-entity/inventory/combat behavior, original mob visuals/AI, full shader/UI/mobile parity.
